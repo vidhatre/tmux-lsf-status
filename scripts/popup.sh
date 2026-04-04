@@ -109,9 +109,9 @@ fi
     --border=rounded \
     --margin=1 \
     --padding=1 \
-    --preview="$SCRIPT_DIR/popup.sh --preview {q}" \
+    --preview="$SCRIPT_DIR/popup.sh --preview '{}'" \
     --preview-window="right:60%:wrap" \
-    --bind="enter:execute-silent($SCRIPT_DIR/popup.sh --copy {q})+abort" \
-    --bind="ctrl-x:execute-silent($SCRIPT_DIR/popup.sh --toggle {q})+reload($DB_SCRIPT list)+execute-silent(tmux refresh-client -S)" \
+    --bind="enter:execute-silent($SCRIPT_DIR/popup.sh --copy '{}')+abort" \
+    --bind="ctrl-x:execute-silent($SCRIPT_DIR/popup.sh --toggle '{}')+reload($DB_SCRIPT list)+execute-silent(tmux refresh-client -S)" \
     --bind="ctrl-p:toggle-preview"
 

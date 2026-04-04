@@ -90,6 +90,23 @@ OUT=$(bash "$POPUP_SCRIPT" --preview "[-]" 2>&1)
 assert_contains "word-split [-] alone is handled safely" "No job selected" "$OUT"
 
 echo ""
+echo "=== fzf argument quoting: unquoted args cause word-split bug ==="
+# Simulates fzf calling: sh -c "popup.sh --preview [-] 9001 DONE normal test_job"
+# (unquoted {}) — shell word-splits the line into separate args.
+# $1=--preview $2=[-] $3=9001 ... so extract_job_id sees "[-]" as the full line
+# and returns "[-]" from awk '{print $2}' which is empty/wrong.
+OUT=$(bash "$POPUP_SCRIPT" --preview [-] 9001 DONE normal test_job 2>&1)
+assert_contains "unquoted args: word-split causes No job selected" "No job selected" "$OUT"
+
+echo ""
+echo "=== fzf argument quoting: single quoted arg works correctly ==="
+# Simulates fzf calling: sh -c "popup.sh --preview '[-] 9001 DONE normal test_job'"
+# (quoted '{}') — the entire line is passed as a single argument to $2.
+# extract_job_id correctly extracts field $2 = "9001".
+OUT=$(bash "$POPUP_SCRIPT" --preview "[-] 9001       DONE     normal          test_job" 2>&1)
+assert_contains "quoted single arg: correct job ID passed to bhist" "MOCK_BHIST_CALLED_WITH:-l 9001" "$OUT"
+
+echo ""
 echo "=== popup.sh --toggle: [-] active line toggles correct job ==="
 BEFORE=$(python3 "$DB_SCRIPT" list | grep "9001")
 assert_contains "job starts with [-] marker" "[-]" "$BEFORE"
