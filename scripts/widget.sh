@@ -24,6 +24,12 @@ ICON_ERR=$(tmux show-option -gqv "@lsf-status-icon-err")
 COLOR_ERR=$(tmux show-option -gqv "@lsf-status-color-err")
 [ -z "$COLOR_ERR" ] && COLOR_ERR="red"
 
+ICON_DONE=$(tmux show-option -gqv "@lsf-status-icon-done")
+[ -z "$ICON_DONE" ] && ICON_DONE="✔"
+
+COLOR_DONE=$(tmux show-option -gqv "@lsf-status-color-done")
+[ -z "$COLOR_DONE" ] && COLOR_DONE="cyan"
+
 # Call the DB script to get counts
 SUMMARY=$("$DB_SCRIPT" summary 2>/dev/null)
 
@@ -42,6 +48,7 @@ done
 
 CNT_RUN="${COUNTS[RUN]:-0}"
 CNT_PEND="${COUNTS[PEND]:-0}"
+CNT_DONE="${COUNTS[DONE]:-0}"
 CNT_EXIT="${COUNTS[EXIT]:-0}"
 CNT_SSUSP="${COUNTS[SSUSP]:-0}"
 CNT_USUSP="${COUNTS[USUSP]:-0}"
@@ -55,6 +62,10 @@ fi
 
 if [ "$CNT_PEND" -gt 0 ]; then
     OUTPUT+="#[fg=$COLOR_PEND]$ICON_PEND $CNT_PEND "
+fi
+
+if [ "$CNT_DONE" -gt 0 ]; then
+    OUTPUT+="#[fg=$COLOR_DONE]$ICON_DONE $CNT_DONE "
 fi
 
 ERR_TOTAL=$((CNT_EXIT + CNT_SSUSP + CNT_USUSP))

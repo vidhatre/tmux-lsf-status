@@ -26,9 +26,15 @@ def init_db(conn):
             submit_time TEXT,
             start_time TEXT,
             exec_host TEXT,
-            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
+            dismissed INTEGER DEFAULT 0
         )
     """)
+    # Gracefully upgrade existing databases that predate the dismissed column
+    try:
+        conn.execute("ALTER TABLE jobs ADD COLUMN dismissed INTEGER DEFAULT 0")
+    except Exception:
+        pass  # Column already exists
     conn.commit()
 
 
@@ -84,6 +90,7 @@ def summary(conn):
     cursor.execute("""
         SELECT stat, count(*) FROM jobs
         WHERE last_seen >= datetime('now', '-1 day')
+        AND dismissed = 0
         GROUP BY stat
     """)
 
@@ -113,25 +120,37 @@ def summary(conn):
 
 def list_jobs(conn):
     cursor = conn.cursor()
-    # Output format suitable for fzf: ID STAT QUEUE NAME
+    # Output format suitable for fzf: DISMISSED_MARKER ID STAT QUEUE NAME
     cursor.execute("""
-        SELECT id, stat, queue, name, submit_time, exec_host
+        SELECT id, stat, queue, name, submit_time, exec_host, dismissed
         FROM jobs
         ORDER BY last_seen DESC
         LIMIT 1000
     """)
+    ANSI_DIM = "\033[2m"
+    ANSI_RESET = "\033[0m"
     for row in cursor.fetchall():
-        # Pad columns for alignment in fzf
         jobid = str(row[0]).ljust(10)
         stat = str(row[1]).ljust(8)
         queue = str(row[2]).ljust(15)
         name = str(row[3])
-        print(f"{jobid} {stat} {queue} {name}")
+        dismissed = row[6]
+        marker = "[x]" if dismissed else "[ ]"
+        line = f"{marker} {jobid} {stat} {queue} {name}"
+        if dismissed:
+            print(f"{ANSI_DIM}{line}{ANSI_RESET}")
+        else:
+            print(line)
+
+
+def toggle_dismiss(conn, job_id):
+    conn.execute("UPDATE jobs SET dismissed = 1 - dismissed WHERE id = ?", (job_id,))
+    conn.commit()
 
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: db.py [init|upsert|summary|list]", file=sys.stderr)
+        print("Usage: db.py [init|upsert|summary|list|toggle <jobid>]", file=sys.stderr)
         sys.exit(1)
 
     cmd = sys.argv[1]
@@ -150,6 +169,11 @@ def main():
             summary(conn)
         elif cmd == "list":
             list_jobs(conn)
+        elif cmd == "toggle":
+            if len(sys.argv) < 3:
+                print("Usage: db.py toggle <jobid>", file=sys.stderr)
+                sys.exit(1)
+            toggle_dismiss(conn, sys.argv[2])
         else:
             print(f"Unknown command: {cmd}", file=sys.stderr)
             sys.exit(1)
