@@ -11,14 +11,14 @@ strip_ansi() {
 }
 
 # Extract clean job ID from a fzf line.
-# Strip ANSI codes, strip the leading [ ]/[x] marker, then take field 1.
+# Both [-] and [x] are single tokens, so Job ID is always field $2.
 extract_job_id() {
-    echo "$1" | strip_ansi | sed 's/^\[[x ]\] *//' | awk '{print $1}'
+    echo "$1" | strip_ansi | awk '{print $2}'
 }
 
-# Extract clean stat from a fzf line (field 2 after stripping ANSI and marker).
+# Extract clean stat from a fzf line. Stat is always field $3.
 extract_stat() {
-    echo "$1" | strip_ansi | sed 's/^\[[x ]\] *//' | awk '{print $2}'
+    echo "$1" | strip_ansi | awk '{print $3}'
 }
 
 # Un-wrap LSF's hard-wrapped output (continuation lines start with spaces).
@@ -43,7 +43,7 @@ preview_job() {
     job_id=$(extract_job_id "$1")
     stat=$(extract_stat "$1")
 
-    if [ -z "$job_id" ] || [ "$job_id" = "ID" ]; then
+    if [ -z "$job_id" ] || [ "$job_id" = "[-]" ] || [ "$job_id" = "[x]" ]; then
         echo "No job selected"
         return
     fi

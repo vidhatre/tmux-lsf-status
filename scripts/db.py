@@ -135,7 +135,7 @@ def list_jobs(conn):
         queue = str(row[2]).ljust(15)
         name = str(row[3])
         dismissed = row[6]
-        marker = "[x]" if dismissed else "[ ]"
+        marker = "[x]" if dismissed else "[-]"
         line = f"{marker} {jobid} {stat} {queue} {name}"
         if dismissed:
             print(f"{ANSI_DIM}{line}{ANSI_RESET}")

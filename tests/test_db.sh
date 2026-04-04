@@ -69,7 +69,7 @@ assert_contains "list shows run_job"  "run_job"  "$LIST"
 assert_contains "list shows pend_job" "pend_job" "$LIST"
 assert_contains "list shows done_job" "done_job" "$LIST"
 assert_contains "list shows exit_job" "exit_job" "$LIST"
-assert_contains "list shows [ ] marker for active job" "[ ] 1001" "$LIST"
+assert_contains "list shows [-] marker for active job" "[-] 1001" "$LIST"
 
 echo ""
 echo "=== db.py: toggle dismiss ==="

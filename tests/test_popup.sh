@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # Tests for scripts/popup.sh dispatch functions (--preview, --copy, --toggle)
 # Validates that job ID extraction is robust against:
-#   - Shell word splitting (simulating fzf's unquoted {} placeholder)
+#   - The [-] active marker (field $2 is always the Job ID)
+#   - The [x] dismissed marker (field $2 is always the Job ID)
 #   - ANSI escape codes (from dismissed job dim formatting)
-#   - Quoted full-line arguments (simulating fzf's {q} placeholder)
+#   - Shell word splitting (simulating fzf's unquoted {} placeholder)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 POPUP_SCRIPT="$SCRIPT_DIR/../scripts/popup.sh"
 DB_SCRIPT="$SCRIPT_DIR/../scripts/db.py"
 
 export XDG_DATA_HOME="$(mktemp -d)"
-# Put mock binaries on PATH so popup.sh finds them instead of real bjobs/bhist
 MOCK_BIN="$(mktemp -d)"
 trap 'rm -rf "$XDG_DATA_HOME" "$MOCK_BIN"' EXIT
 
-# Mock bjobs and bhist: just echo the job ID they received so we can assert it
+# Mock bjobs and bhist: echo the args they received so we can assert on them
 cat > "$MOCK_BIN/bjobs" << 'EOF'
 #!/usr/bin/env bash
 echo "MOCK_BJOBS_CALLED_WITH:$*"
@@ -59,53 +59,54 @@ assert_contains() {
 echo '[{"JOBID":"9001","STAT":"DONE","JOB_NAME":"test_job","QUEUE":"normal","SUBMIT_TIME":"","START_TIME":"","EXEC_HOST":""}]' \
     | python3 "$DB_SCRIPT" upsert
 
-# A normal active job line (as db.py list produces)
-ACTIVE_LINE="[ ] 9001       DONE     normal          test_job"
+# Active job line using the NEW [-] marker (as db.py list should produce)
+ACTIVE_LINE="[-] 9001       DONE     normal          test_job"
 
-# A dismissed job line with ANSI dim codes (as db.py list produces for dismissed jobs)
+# Dismissed job line with [x] marker and ANSI dim codes
 ANSI_DIM=$'\033[2m'
 ANSI_RESET=$'\033[0m'
 DISMISSED_LINE="${ANSI_DIM}[x] 9001       DONE     normal          test_job${ANSI_RESET}"
 
 echo ""
-echo "=== popup.sh --preview: word-split (fzf {} bug) ==="
-# fzf with {} word-splits the line: popup.sh --preview [ ] 9001 DONE normal test_job
-# $2 = "[" — after stripping the marker, the job ID is empty.
-# The fix (strip marker + {q}) means this now safely outputs "No job selected"
-# rather than passing "]" to bjobs/bhist. This test documents that behaviour.
-OUT=$(bash "$POPUP_SCRIPT" --preview "[ ]" 2>&1)
-assert_contains "word-split arg is handled safely (no illegal job ID passed to bjobs)" "No job selected" "$OUT"
+echo "=== db.py list: uses [-] marker for active jobs ==="
+LIST=$(python3 "$DB_SCRIPT" list)
+assert_contains "active job uses [-] marker" "[-] 9001" "$LIST"
 
 echo ""
-echo "=== popup.sh --preview: quoted full-line (fzf {q} fix) ==="
-# fzf with {q} passes the entire line as a single quoted arg
-# So $2 = "[ ] 9001 DONE normal test_job" and awk extracts "9001"
+echo "=== popup.sh --preview: [-] active line extracts correct job ID ==="
 OUT=$(bash "$POPUP_SCRIPT" --preview "$ACTIVE_LINE" 2>&1)
-assert_contains "quoted full-line passes correct job ID to bhist" "MOCK_BHIST_CALLED_WITH:-l 9001" "$OUT"
+assert_contains "[-] active line passes correct job ID to bhist" "MOCK_BHIST_CALLED_WITH:-l 9001" "$OUT"
 
 echo ""
-echo "=== popup.sh --preview: ANSI dismissed line (fzf {q} with dim codes) ==="
+echo "=== popup.sh --preview: [x] ANSI dismissed line extracts correct job ID ==="
 OUT=$(bash "$POPUP_SCRIPT" --preview "$DISMISSED_LINE" 2>&1)
-assert_contains "ANSI dismissed line passes correct job ID to bhist" "MOCK_BHIST_CALLED_WITH:-l 9001" "$OUT"
+assert_contains "[x] ANSI dismissed line passes correct job ID to bhist" "MOCK_BHIST_CALLED_WITH:-l 9001" "$OUT"
 
 echo ""
-echo "=== popup.sh --toggle: quoted full-line toggles correct job ==="
+echo "=== popup.sh --preview: word-split safety check ==="
+# Even if fzf word-splits, [-] is a single token so $2 would be 9001 — safe.
+# We document this improved behaviour vs the old [ ] marker.
+OUT=$(bash "$POPUP_SCRIPT" --preview "[-]" 2>&1)
+assert_contains "word-split [-] alone is handled safely" "No job selected" "$OUT"
+
+echo ""
+echo "=== popup.sh --toggle: [-] active line toggles correct job ==="
 BEFORE=$(python3 "$DB_SCRIPT" list | grep "9001")
-assert_contains "job starts as not dismissed" "[ ]" "$BEFORE"
+assert_contains "job starts with [-] marker" "[-]" "$BEFORE"
 
 bash "$POPUP_SCRIPT" --toggle "$ACTIVE_LINE"
 AFTER=$(python3 "$DB_SCRIPT" list | grep "9001")
-assert_contains "toggle dismisses job correctly" "[x]" "$AFTER"
+assert_contains "toggle dismisses job (shows [x])" "[x]" "$AFTER"
 
 bash "$POPUP_SCRIPT" --toggle "$ACTIVE_LINE"
 RESTORED=$(python3 "$DB_SCRIPT" list | grep "9001")
-assert_contains "toggle restores job correctly" "[ ]" "$RESTORED"
+assert_contains "toggle restores job (shows [-])" "[-]" "$RESTORED"
 
 echo ""
-echo "=== popup.sh --toggle: ANSI dismissed line toggles correct job ==="
+echo "=== popup.sh --toggle: [x] ANSI dismissed line toggles correct job ==="
 bash "$POPUP_SCRIPT" --toggle "$DISMISSED_LINE"
 AFTER_ANSI=$(python3 "$DB_SCRIPT" list | grep "9001")
-assert_contains "ANSI line toggle dismisses job correctly" "[x]" "$AFTER_ANSI"
+assert_contains "ANSI [x] line toggle dismisses job correctly" "[x]" "$AFTER_ANSI"
 
 echo ""
 echo "================================"
