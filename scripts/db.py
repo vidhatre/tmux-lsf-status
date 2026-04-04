@@ -6,14 +6,18 @@ import sys
 import os
 from datetime import datetime
 
+
 def get_db_path():
-    data_dir = os.environ.get('XDG_DATA_HOME', os.path.join(os.environ['HOME'], '.local', 'share'))
-    plugin_dir = os.path.join(data_dir, 'tmux-lsf-status')
+    data_dir = os.environ.get(
+        "XDG_DATA_HOME", os.path.join(os.environ["HOME"], ".local", "share")
+    )
+    plugin_dir = os.path.join(data_dir, "tmux-lsf-status")
     os.makedirs(plugin_dir, exist_ok=True)
-    return os.path.join(plugin_dir, 'jobs.db')
+    return os.path.join(plugin_dir, "jobs.db")
+
 
 def init_db(conn):
-    conn.execute('''
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS jobs (
             id TEXT PRIMARY KEY,
             stat TEXT,
@@ -24,16 +28,31 @@ def init_db(conn):
             exec_host TEXT,
             last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
         )
-    ''')
+    """)
     conn.commit()
 
+
 def upsert(conn, job_data):
-    # Expects JSON array of dicts: [{"JOBID": "123", "STAT": "RUN", "JOB_NAME": "myjob", ...}]
+    # Expects JSON array of dicts from bjobs -json .RECORDS or the awk fallback.
+    # Field names are uppercase (JOBID, STAT, JOB_NAME, QUEUE, ...).
+    # We guard against None values and missing keys defensively.
+    job_data = job_data.strip()
+    if not job_data or job_data in ("null", "[]"):
+        return
     try:
         jobs = json.loads(job_data)
+        if not isinstance(jobs, list):
+            print(f"Expected JSON array, got: {type(jobs)}", file=sys.stderr)
+            return
         cursor = conn.cursor()
         for job in jobs:
-            cursor.execute('''
+            if not isinstance(job, dict):
+                continue
+            jobid = job.get("JOBID") or job.get("jobid")
+            if not jobid:
+                continue
+            cursor.execute(
+                """
                 INSERT INTO jobs (id, stat, name, queue, submit_time, start_time, exec_host, last_seen)
                 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(id) DO UPDATE SET
@@ -44,51 +63,63 @@ def upsert(conn, job_data):
                     start_time=excluded.start_time,
                     exec_host=excluded.exec_host,
                     last_seen=CURRENT_TIMESTAMP
-            ''', (
-                job.get('JOBID'),
-                job.get('STAT'),
-                job.get('JOB_NAME'),
-                job.get('QUEUE'),
-                job.get('SUBMIT_TIME'),
-                job.get('START_TIME'),
-                job.get('EXEC_HOST')
-            ))
+            """,
+                (
+                    str(jobid),
+                    job.get("STAT") or job.get("stat") or "UNKN",
+                    job.get("JOB_NAME") or job.get("job_name") or "",
+                    job.get("QUEUE") or job.get("queue") or "",
+                    job.get("SUBMIT_TIME") or job.get("submit_time") or "",
+                    job.get("START_TIME") or job.get("start_time") or "",
+                    job.get("EXEC_HOST") or job.get("exec_host") or "",
+                ),
+            )
         conn.commit()
     except json.JSONDecodeError as e:
         print(f"Error decoding JSON: {e}", file=sys.stderr)
 
+
 def summary(conn):
     cursor = conn.cursor()
-    cursor.execute('''
+    cursor.execute("""
         SELECT stat, count(*) FROM jobs
         WHERE last_seen >= datetime('now', '-1 day')
         GROUP BY stat
-    ''')
-    
+    """)
+
     # We'll just output a simple key-value format for bash to parse easily
-    counts = {"RUN": 0, "PEND": 0, "DONE": 0, "EXIT": 0, "SSUSP": 0, "USUSP": 0, "PSUSP": 0}
+    counts = {
+        "RUN": 0,
+        "PEND": 0,
+        "DONE": 0,
+        "EXIT": 0,
+        "SSUSP": 0,
+        "USUSP": 0,
+        "PSUSP": 0,
+    }
     for row in cursor.fetchall():
         stat, count = row
         if stat in counts:
-             counts[stat] = count
+            counts[stat] = count
         else:
-             counts[stat] = count # capture unknown states too
-             
+            counts[stat] = count  # capture unknown states too
+
     # Output space separated KEY=VALUE for easy eval in bash
     out = []
     for k, v in counts.items():
         out.append(f"{k}={v}")
     print(" ".join(out))
 
+
 def list_jobs(conn):
     cursor = conn.cursor()
     # Output format suitable for fzf: ID STAT QUEUE NAME
-    cursor.execute('''
+    cursor.execute("""
         SELECT id, stat, queue, name, submit_time, exec_host
         FROM jobs
         ORDER BY last_seen DESC
         LIMIT 1000
-    ''')
+    """)
     for row in cursor.fetchall():
         # Pad columns for alignment in fzf
         jobid = str(row[0]).ljust(10)
@@ -97,6 +128,7 @@ def list_jobs(conn):
         name = str(row[3])
         print(f"{jobid} {stat} {queue} {name}")
 
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: db.py [init|upsert|summary|list]", file=sys.stderr)
@@ -104,23 +136,24 @@ def main():
 
     cmd = sys.argv[1]
     db_path = get_db_path()
-    
+
     with sqlite3.connect(db_path) as conn:
         init_db(conn)
-        
-        if cmd == 'init':
-            pass # DB already initialized above
-        elif cmd == 'upsert':
+
+        if cmd == "init":
+            pass  # DB already initialized above
+        elif cmd == "upsert":
             job_data = sys.stdin.read()
             if job_data:
                 upsert(conn, job_data)
-        elif cmd == 'summary':
+        elif cmd == "summary":
             summary(conn)
-        elif cmd == 'list':
+        elif cmd == "list":
             list_jobs(conn)
         else:
             print(f"Unknown command: {cmd}", file=sys.stderr)
             sys.exit(1)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

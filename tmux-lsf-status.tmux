@@ -32,9 +32,8 @@ main() {
     update_tmux_option "status-right"
     update_tmux_option "status-left"
 
-    # 2. Bind the popup key
-    # We use -n if the key doesn't need prefix, otherwise we just bind it
-    tmux bind-key "$LSF_STATUS_KEY" run-shell -b "tmux display-popup -w 80% -h 80% -E '$SCRIPTS_DIR/popup.sh'"
+    # 2. Bind the popup key (no -b flag: popup must run in foreground)
+    tmux bind-key "$LSF_STATUS_KEY" display-popup -w 80% -h 80% -E "$SCRIPTS_DIR/popup.sh"
 
     # 3. Start the daemon in the background
     # Ensure only one instance is running

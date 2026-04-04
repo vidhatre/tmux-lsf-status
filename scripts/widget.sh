@@ -28,27 +28,37 @@ COLOR_ERR=$(tmux show-option -gqv "@lsf-status-color-err")
 SUMMARY=$("$DB_SCRIPT" summary 2>/dev/null)
 
 if [ -z "$SUMMARY" ]; then
-    # Return empty string if DB isn't initialized or has no data
     echo ""
     exit 0
 fi
 
-# We expect a space-separated string of KEY=VALUE pairs from the summary function
-eval "$SUMMARY"
+# Parse KEY=VALUE pairs safely without eval to avoid clobbering shell vars
+declare -A COUNTS
+for pair in $SUMMARY; do
+    key="${pair%%=*}"
+    val="${pair#*=}"
+    COUNTS["$key"]="$val"
+done
+
+CNT_RUN="${COUNTS[RUN]:-0}"
+CNT_PEND="${COUNTS[PEND]:-0}"
+CNT_EXIT="${COUNTS[EXIT]:-0}"
+CNT_SSUSP="${COUNTS[SSUSP]:-0}"
+CNT_USUSP="${COUNTS[USUSP]:-0}"
 
 OUTPUT=""
 
 # Only append non-zero counts
-if [ "${RUN:-0}" -gt 0 ]; then
-    OUTPUT+="#[fg=$COLOR_RUN]$ICON_RUN $RUN "
+if [ "$CNT_RUN" -gt 0 ]; then
+    OUTPUT+="#[fg=$COLOR_RUN]$ICON_RUN $CNT_RUN "
 fi
 
-if [ "${PEND:-0}" -gt 0 ]; then
-    OUTPUT+="#[fg=$COLOR_PEND]$ICON_PEND $PEND "
+if [ "$CNT_PEND" -gt 0 ]; then
+    OUTPUT+="#[fg=$COLOR_PEND]$ICON_PEND $CNT_PEND "
 fi
 
-if [ "${EXIT:-0}" -gt 0 ] || [ "${SSUSP:-0}" -gt 0 ] || [ "${USUSP:-0}" -gt 0 ]; then
-    ERR_TOTAL=$((EXIT + SSUSP + USUSP))
+ERR_TOTAL=$((CNT_EXIT + CNT_SSUSP + CNT_USUSP))
+if [ "$ERR_TOTAL" -gt 0 ]; then
     OUTPUT+="#[fg=$COLOR_ERR]$ICON_ERR $ERR_TOTAL "
 fi
 
