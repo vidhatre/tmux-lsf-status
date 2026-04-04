@@ -1,44 +1,44 @@
 #!/usr/bin/env bash
-
-# Entry point for the tmux-lsf-status plugin
+# tmux-lsf-status.tmux — TPM entry point for tmux-lsf-status plugin
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$CURRENT_DIR/scripts"
+PY_SCRIPT="$SCRIPTS_DIR/lsf_status.py"
 
-# Source helper functions
-source "$SCRIPTS_DIR/helpers.sh"
+# Read configurable options
+LSF_STATUS_KEY=$(tmux show-option -gqv "@lsf-status-key")
+[ -z "$LSF_STATUS_KEY" ] && LSF_STATUS_KEY="Q"
 
-# Default configuration options
-LSF_STATUS_KEY=$(get_tmux_option "@lsf-status-key" "Q")
+INTERVAL=$(tmux show-option -gqv "@lsf-status-interval")
+[ -z "$INTERVAL" ] && INTERVAL=180
 
-# String to replace in status configuration
-LSF_STATUS_WIDGET="#($SCRIPTS_DIR/widget.sh)"
+# Widget file path (written by the daemon, read by tmux via cat)
+WIDGET_FILE=$(python3 "$PY_SCRIPT" --widget-path 2>/dev/null)
+[ -z "$WIDGET_FILE" ] && WIDGET_FILE="$HOME/.local/share/tmux-lsf-status/widget.txt"
 
-# Function to update status lines (left and right)
-update_tmux_option() {
+# Ensure widget file exists so cat doesn't error on first load
+touch "$WIDGET_FILE"
+
+# Replace #{lsf_status} in status-right and status-left with a cat of the widget file
+_update_tmux_option() {
     local option="$1"
-    local option_value=$(get_tmux_option "$option" "")
-    
-    # Check if the string #{lsf_status} is in the option value
-    if [[ "$option_value" == *"#{lsf_status}"* ]]; then
-        # Replace #{lsf_status} with the widget script call
-        local new_option_value="${option_value//\#\{lsf_status\}/$LSF_STATUS_WIDGET}"
-        tmux set-option -gq "$option" "$new_option_value"
+    local value
+    value=$(tmux show-option -gqv "$option")
+    if [[ "$value" == *"#{lsf_status}"* ]]; then
+        local new_value="${value//\#\{lsf_status\}/#(cat $WIDGET_FILE)}"
+        tmux set-option -gq "$option" "$new_value"
     fi
 }
 
-main() {
-    # 1. Update status bars
-    update_tmux_option "status-right"
-    update_tmux_option "status-left"
+_update_tmux_option "status-right"
+_update_tmux_option "status-left"
 
-    # 2. Bind the popup key (no -b flag: popup must run in foreground)
-    tmux bind-key "$LSF_STATUS_KEY" display-popup -w 80% -h 80% -E "$SCRIPTS_DIR/popup.sh"
+# Bind popup key
+tmux bind-key "$LSF_STATUS_KEY" display-popup \
+    -w 80% -h 80% -E "$SCRIPTS_DIR/popup.sh"
 
-    # 3. Start the daemon in the background
-    # Ensure only one instance is running
-    pkill -f "$SCRIPTS_DIR/daemon.sh" 2>/dev/null
-    nohup "$SCRIPTS_DIR/daemon.sh" >/dev/null 2>&1 &
-}
-
-main
+# Start daemon (kill any existing instance first to pick up config changes)
+pkill -f "lsf_status.py daemon" 2>/dev/null
+sleep 0.2
+nohup python3 "$PY_SCRIPT" daemon "$INTERVAL" \
+    >/dev/null 2>&1 &
