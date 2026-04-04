@@ -10,14 +10,15 @@ strip_ansi() {
     sed 's/\x1b\[[0-9;]*m//g'
 }
 
-# Extract clean job ID from a fzf line (field $2 after stripping ANSI codes)
+# Extract clean job ID from a fzf line.
+# Strip ANSI codes, strip the leading [ ]/[x] marker, then take field 1.
 extract_job_id() {
-    echo "$1" | strip_ansi | awk '{print $2}'
+    echo "$1" | strip_ansi | sed 's/^\[[x ]\] *//' | awk '{print $1}'
 }
 
-# Extract clean stat from a fzf line (field $3 after stripping ANSI codes)
+# Extract clean stat from a fzf line (field 2 after stripping ANSI and marker).
 extract_stat() {
-    echo "$1" | strip_ansi | awk '{print $3}'
+    echo "$1" | strip_ansi | sed 's/^\[[x ]\] *//' | awk '{print $2}'
 }
 
 # Un-wrap LSF's hard-wrapped output (continuation lines start with spaces).
@@ -108,9 +109,9 @@ fi
     --border=rounded \
     --margin=1 \
     --padding=1 \
-    --preview="$SCRIPT_DIR/popup.sh --preview {}" \
+    --preview="$SCRIPT_DIR/popup.sh --preview {q}" \
     --preview-window="right:60%:wrap" \
-    --bind="enter:execute-silent($SCRIPT_DIR/popup.sh --copy {})+abort" \
-    --bind="ctrl-x:execute-silent($SCRIPT_DIR/popup.sh --toggle {})+reload($DB_SCRIPT list)+execute-silent(tmux refresh-client -S)" \
+    --bind="enter:execute-silent($SCRIPT_DIR/popup.sh --copy {q})+abort" \
+    --bind="ctrl-x:execute-silent($SCRIPT_DIR/popup.sh --toggle {q})+reload($DB_SCRIPT list)+execute-silent(tmux refresh-client -S)" \
     --bind="ctrl-p:toggle-preview"
 
