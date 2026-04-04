@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+
+import sqlite3
+import json
+import sys
+import os
+from datetime import datetime
+
+def get_db_path():
+    data_dir = os.environ.get('XDG_DATA_HOME', os.path.join(os.environ['HOME'], '.local', 'share'))
+    plugin_dir = os.path.join(data_dir, 'tmux-lsf-status')
+    os.makedirs(plugin_dir, exist_ok=True)
+    return os.path.join(plugin_dir, 'jobs.db')
+
+def init_db(conn):
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY,
+            stat TEXT,
+            name TEXT,
+            queue TEXT,
+            submit_time TEXT,
+            start_time TEXT,
+            exec_host TEXT,
+            last_seen DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    conn.commit()
+
+def upsert(conn, job_data):
+    # Expects JSON array of dicts: [{"JOBID": "123", "STAT": "RUN", "JOB_NAME": "myjob", ...}]
+    try:
+        jobs = json.loads(job_data)
+        cursor = conn.cursor()
+        for job in jobs:
+            cursor.execute('''
+                INSERT INTO jobs (id, stat, name, queue, submit_time, start_time, exec_host, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(id) DO UPDATE SET
+                    stat=excluded.stat,
+                    name=excluded.name,
+                    queue=excluded.queue,
+                    submit_time=excluded.submit_time,
+                    start_time=excluded.start_time,
+                    exec_host=excluded.exec_host,
+                    last_seen=CURRENT_TIMESTAMP
+            ''', (
+                job.get('JOBID'),
+                job.get('STAT'),
+                job.get('JOB_NAME'),
+                job.get('QUEUE'),
+                job.get('SUBMIT_TIME'),
+                job.get('START_TIME'),
+                job.get('EXEC_HOST')
+            ))
+        conn.commit()
+    except json.JSONDecodeError as e:
+        print(f"Error decoding JSON: {e}", file=sys.stderr)
+
+def summary(conn):
+    cursor = conn.cursor()
+    cursor.execute('''
+        SELECT stat, count(*) FROM jobs
+        WHERE last_seen >= datetime('now', '-1 day')
+        GROUP BY stat
+    ''')
+    
+    # We'll just output a simple key-value format for bash to parse easily
+    counts = {"RUN": 0, "PEND": 0, "DONE": 0, "EXIT": 0, "SSUSP": 0, "USUSP": 0, "PSUSP": 0}
+    for row in cursor.fetchall():
+        stat, count = row
+        if stat in counts:
+             counts[stat] = count
+        else:
+             counts[stat] = count # capture unknown states too
+             
+    # Output space separated KEY=VALUE for easy eval in bash
+    out = []
+    for k, v in counts.items():
+        out.append(f"{k}={v}")
+    print(" ".join(out))
+
+def list_jobs(conn):
+    cursor = conn.cursor()
+    # Output format suitable for fzf: ID STAT QUEUE NAME
+    cursor.execute('''
+        SELECT id, stat, queue, name, submit_time, exec_host
+        FROM jobs
+        ORDER BY last_seen DESC
+        LIMIT 1000
+    ''')
+    for row in cursor.fetchall():
+        # Pad columns for alignment in fzf
+        jobid = str(row[0]).ljust(10)
+        stat = str(row[1]).ljust(8)
+        queue = str(row[2]).ljust(15)
+        name = str(row[3])
+        print(f"{jobid} {stat} {queue} {name}")
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: db.py [init|upsert|summary|list]", file=sys.stderr)
+        sys.exit(1)
+
+    cmd = sys.argv[1]
+    db_path = get_db_path()
+    
+    with sqlite3.connect(db_path) as conn:
+        init_db(conn)
+        
+        if cmd == 'init':
+            pass # DB already initialized above
+        elif cmd == 'upsert':
+            job_data = sys.stdin.read()
+            if job_data:
+                upsert(conn, job_data)
+        elif cmd == 'summary':
+            summary(conn)
+        elif cmd == 'list':
+            list_jobs(conn)
+        else:
+            print(f"Unknown command: {cmd}", file=sys.stderr)
+            sys.exit(1)
+
+if __name__ == '__main__':
+    main()
