@@ -204,25 +204,84 @@ def prune_old_jobs(conn: sqlite3.Connection, prune_days: int = 7) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _unwrap_lsf(text: str) -> str:
-    """
-    Reconstruct LSF's hard-wrapped output.
+# Blocks whose internal whitespace/newlines must be preserved verbatim
+# (they contain tables or pre-formatted text that _unwrap_lsf must not flatten).
+_PRESERVE_BLOCKS = {
+    "SCHEDULING PARAMETERS:",
+    "EXTERNAL MESSAGES:",
+    "RESOURCE REQUIREMENT DETAILS:",
+}
 
-    LSF hard-wraps at exactly 78 columns. Two cases:
-      - Previous line is exactly 78 chars: mid-word wrap → join WITHOUT space.
-      - Previous line is shorter: logical continuation → join WITH space.
+
+def _unwrap_lsf_parsed(text: str) -> list:
+    """
+    Internal version of _unwrap_lsf that returns a mixed list:
+      - str  → a normal unwrapped line
+      - tuple(str, str) → (header, body) for a preserved verbatim block
+
+    LSF hard-wraps at exactly 78 columns:
+      - Previous line exactly 78 chars: mid-word wrap → join WITHOUT space.
+      - Previous line shorter: logical continuation → join WITH space.
+
+    Blocks in _PRESERVE_BLOCKS keep their internal newlines/indentation
+    exactly as-is; the block ends at the first blank line.
     """
     lines = text.splitlines()
-    result = []
+    result: list = []
+    preserve_header: str | None = None
+    preserve_body: list[str] = []
+
     for line in lines:
-        if line and line[0] in (" ", "\t") and result:
-            if len(result[-1]) == 78:
-                result[-1] = result[-1] + line.strip()
+        stripped = line.strip()
+
+        if stripped in _PRESERVE_BLOCKS:
+            preserve_header = stripped
+            preserve_body = []
+            continue
+
+        if preserve_header is not None:
+            if stripped == "":
+                result.append((preserve_header, "\n".join(preserve_body)))
+                preserve_header = None
+                preserve_body = []
             else:
-                result[-1] = result[-1] + " " + line.strip()
+                preserve_body.append(line)
+            continue
+
+        if line and line[0] in (" ", "\t") and result:
+            last = result[-1]
+            if isinstance(last, str):
+                if len(last) == 78:
+                    result[-1] = last + line.strip()
+                else:
+                    result[-1] = last + " " + line.strip()
+            else:
+                result.append(line.strip())
         else:
             result.append(line)
-    return "\n".join(result)
+
+    if preserve_header is not None:
+        result.append((preserve_header, "\n".join(preserve_body)))
+
+    return result
+
+
+def _unwrap_lsf(text: str) -> str:
+    """
+    Public str→str wrapper around _unwrap_lsf_parsed.
+    Preserved blocks are serialised back as their header + body joined with
+    newlines so the string representation is still human-readable.
+    """
+    parts = []
+    for item in _unwrap_lsf_parsed(text):
+        if isinstance(item, str):
+            parts.append(item)
+        else:
+            header, body = item
+            parts.append(header)
+            if body:
+                parts.append(body)
+    return "\n".join(parts)
 
 
 # Matches a single "Key <value>" token inside a dense LSF header line.
@@ -293,8 +352,9 @@ def _format_lsf_detail(text: str) -> str:
     Structure:
       - Header fields (Key <value> pairs) → top-level YAML key: value.
       - Command field → YAML literal block scalar with smart line-breaking.
-      - Timestamped event lines → grouped under Events: list.
-      - Resource/scheduling blocks → grouped under Resources: list.
+      - Timestamped event lines → grouped under Events: list, broken on commas.
+      - Resource/metric lines → grouped under Resources: list, broken on semicolons.
+      - Preserved tabular blocks → emitted verbatim as YAML literal blocks.
     """
     if not text or not text.strip():
         return text
@@ -303,29 +363,26 @@ def _format_lsf_detail(text: str) -> str:
     command_value: str | None = None
     events: list[str] = []
     resources: list[str] = []
-    in_resource = False
+    tables: list[tuple[str, str]] = []
 
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
+    for item in _unwrap_lsf_parsed(text):
+        # Preserved verbatim block (tuple)
+        if isinstance(item, tuple):
+            tables.append(item)
+            continue
+
+        stripped = item.strip()
         if not stripped:
-            in_resource = False
             continue
 
         # Event log lines: start with a day-of-week abbreviation
         first_word = stripped.split()[0].rstrip(":")
         if first_word in _DOW:
             events.append(stripped)
-            in_resource = False
             continue
 
         # Resource/scheduling block headers (ALL CAPS WORD:)
         if _RESOURCE_RE.match(stripped):
-            resources.append(stripped)
-            in_resource = True
-            continue
-
-        # Continuation lines inside a resource block
-        if in_resource:
             resources.append(stripped)
             continue
 
@@ -341,10 +398,12 @@ def _format_lsf_detail(text: str) -> str:
                     header_fields.append((key, value))
             continue
 
-        # Anything else: treat as a plain resource/info line
+        # Anything else: plain resource/info line
         resources.append(stripped)
 
+    # ------------------------------------------------------------------
     # Build YAML output
+    # ------------------------------------------------------------------
     out: list[str] = []
 
     for key, value in header_fields:
@@ -358,14 +417,24 @@ def _format_lsf_detail(text: str) -> str:
         out.append("")
         out.append("Events:")
         for e in events:
-            # Indent and escape for YAML list item
-            out.append(f"  - '{e.replace(chr(39), chr(39) * 2)}'")
+            broken = e.replace(", ", ",\n    ")
+            out.append("  - |")
+            for line in broken.splitlines():
+                out.append(f"    {line}")
 
-    if resources:
+    if resources or tables:
         out.append("")
         out.append("Resources:")
         for r in resources:
-            out.append(f"  - '{r.replace(chr(39), chr(39) * 2)}'")
+            broken = r.replace("; ", ";\n    ").replace(";  ", ";\n    ")
+            out.append("  - |")
+            for line in broken.splitlines():
+                out.append(f"    {line}")
+        for header, body in tables:
+            out.append("  - |")
+            out.append(f"    {header}")
+            for line in body.splitlines():
+                out.append(f"    {line}")
 
     return "\n".join(out)
 
@@ -374,7 +443,7 @@ def fetch_lsf_detail(job_id: str) -> str:
     """
     Fetch detail from LSF for a given job ID.
     Tries bjobs -l first; falls back to bhist -l.
-    Returns the unwrapped, formatted text, or an error message.
+    Returns the formatted YAML text, or an error message.
     """
     for cmd in (["bjobs", "-l", job_id], ["bhist", "-l", job_id]):
         try:
@@ -384,8 +453,7 @@ def fetch_lsf_detail(job_id: str) -> str:
                 text=True,
             )
             if result.returncode == 0 and result.stdout.strip():
-                unwrapped = _unwrap_lsf(result.stdout)
-                return _format_lsf_detail(unwrapped)
+                return _format_lsf_detail(result.stdout)
         except FileNotFoundError:
             continue
     return f"No LSF detail available for job {job_id}"
