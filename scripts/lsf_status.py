@@ -17,6 +17,7 @@ All state is stored in:
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -206,23 +207,174 @@ def prune_old_jobs(conn: sqlite3.Connection, prune_days: int = 7) -> None:
 def _unwrap_lsf(text: str) -> str:
     """
     Reconstruct LSF's hard-wrapped output.
-    Continuation lines start with whitespace — we join them to the previous line.
+
+    LSF hard-wraps at exactly 78 columns. Two cases:
+      - Previous line is exactly 78 chars: mid-word wrap → join WITHOUT space.
+      - Previous line is shorter: logical continuation → join WITH space.
     """
     lines = text.splitlines()
     result = []
     for line in lines:
         if line and line[0] in (" ", "\t") and result:
-            result[-1] = result[-1] + " " + line.strip()
+            if len(result[-1]) == 78:
+                result[-1] = result[-1] + line.strip()
+            else:
+                result[-1] = result[-1] + " " + line.strip()
         else:
             result.append(line)
     return "\n".join(result)
+
+
+# Matches a single "Key <value>" token inside a dense LSF header line.
+_FIELD_RE = re.compile(r"([A-Za-z][A-Za-z0-9_ ]*?)\s*<([^>]*)>")
+
+# Day-of-week prefixes that mark timestamped event log lines.
+_DOW = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+
+# All-caps words that introduce resource/scheduling blocks.
+_RESOURCE_RE = re.compile(r"^[A-Z][A-Z0-9 _]+:")
+
+# YAML-unsafe characters that need quoting (simple heuristic)
+_YAML_SPECIAL = re.compile(r"[:{}\[\],&*?|<>=!%@`#]")
+
+
+def _yaml_scalar(value: str) -> str:
+    """Return value quoted for YAML if it contains special characters."""
+    if _YAML_SPECIAL.search(value) or value.startswith(("'", '"')):
+        escaped = value.replace("'", "''")
+        return f"'{escaped}'"
+    return value
+
+
+def _format_command(cmd: str) -> str:
+    """
+    Format a shell command string as a YAML literal block scalar (indented
+    2 spaces), breaking long lines at semicolons and at -/-- arguments when
+    the current line exceeds 40 characters.
+
+    Rules:
+      - After a semicolon-terminated token, always break.
+      - Before a -arg or --arg token, break only if current line > 40 chars.
+      - Continuation lines end with ' \\'.
+      - All lines are indented with 2 spaces (YAML literal block body).
+    """
+    tokens = cmd.split()
+    if not tokens:
+        return "  "
+
+    lines: list[str] = []
+    current = ""
+
+    for token in tokens:
+        if not current:
+            current = token
+        elif token.startswith("-") and len(current) > 40:
+            lines.append(current + " \\")
+            current = token
+        else:
+            current = current + " " + token
+
+        # After a semicolon, always break
+        if current.rstrip().endswith(";"):
+            lines.append(current + " \\")
+            current = ""
+
+    if current:
+        lines.append(current)
+
+    return "\n".join("  " + l for l in lines)
+
+
+def _format_lsf_detail(text: str) -> str:
+    """
+    Transform raw (already-unwrapped) bjobs -l / bhist -l output into a
+    valid YAML string for display in the fzf preview pane with bat -l yaml.
+
+    Structure:
+      - Header fields (Key <value> pairs) → top-level YAML key: value.
+      - Command field → YAML literal block scalar with smart line-breaking.
+      - Timestamped event lines → grouped under Events: list.
+      - Resource/scheduling blocks → grouped under Resources: list.
+    """
+    if not text or not text.strip():
+        return text
+
+    header_fields: list[tuple[str, str]] = []
+    command_value: str | None = None
+    events: list[str] = []
+    resources: list[str] = []
+    in_resource = False
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            in_resource = False
+            continue
+
+        # Event log lines: start with a day-of-week abbreviation
+        first_word = stripped.split()[0].rstrip(":")
+        if first_word in _DOW:
+            events.append(stripped)
+            in_resource = False
+            continue
+
+        # Resource/scheduling block headers (ALL CAPS WORD:)
+        if _RESOURCE_RE.match(stripped):
+            resources.append(stripped)
+            in_resource = True
+            continue
+
+        # Continuation lines inside a resource block
+        if in_resource:
+            resources.append(stripped)
+            continue
+
+        # Header field lines: extract Key <value> pairs
+        fields = _FIELD_RE.findall(stripped)
+        if fields:
+            for key, value in fields:
+                key = key.strip()
+                value = value.strip()
+                if key.lower() == "command":
+                    command_value = value
+                else:
+                    header_fields.append((key, value))
+            continue
+
+        # Anything else: treat as a plain resource/info line
+        resources.append(stripped)
+
+    # Build YAML output
+    out: list[str] = []
+
+    for key, value in header_fields:
+        out.append(f"{key}: {_yaml_scalar(value)}")
+
+    if command_value is not None:
+        out.append("Command: |")
+        out.append(_format_command(command_value))
+
+    if events:
+        out.append("")
+        out.append("Events:")
+        for e in events:
+            # Indent and escape for YAML list item
+            out.append(f"  - '{e.replace(chr(39), chr(39) * 2)}'")
+
+    if resources:
+        out.append("")
+        out.append("Resources:")
+        for r in resources:
+            out.append(f"  - '{r.replace(chr(39), chr(39) * 2)}'")
+
+    return "\n".join(out)
 
 
 def fetch_lsf_detail(job_id: str) -> str:
     """
     Fetch detail from LSF for a given job ID.
     Tries bjobs -l first; falls back to bhist -l.
-    Returns the unwrapped text, or an error message.
+    Returns the unwrapped, formatted text, or an error message.
     """
     for cmd in (["bjobs", "-l", job_id], ["bhist", "-l", job_id]):
         try:
@@ -232,7 +384,8 @@ def fetch_lsf_detail(job_id: str) -> str:
                 text=True,
             )
             if result.returncode == 0 and result.stdout.strip():
-                return _unwrap_lsf(result.stdout)
+                unwrapped = _unwrap_lsf(result.stdout)
+                return _format_lsf_detail(unwrapped)
         except FileNotFoundError:
             continue
     return f"No LSF detail available for job {job_id}"
@@ -327,9 +480,10 @@ def write_widget_file(conn: sqlite3.Connection) -> None:
         parts.append(f"#[fg={color_err}]{icon_err} {err_total}")
 
     if parts:
-        output = " ".join(parts) + " #[default]"
+        content = " ".join(parts)
+        output = f"#[range=user|lsf_status]{content}#[norange] #[default]"
     elif show_zero == "on":
-        output = "#[fg=colour240]LSF 0#[default]"
+        output = "#[range=user|lsf_status]#[fg=colour240]LSF 0#[norange]#[default]"
     else:
         output = ""
 

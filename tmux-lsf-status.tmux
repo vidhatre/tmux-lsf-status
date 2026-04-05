@@ -37,6 +37,10 @@ _update_tmux_option "status-left"
 tmux bind-key "$LSF_STATUS_KEY" display-popup \
     -w 80% -h 80% -E "$SCRIPTS_DIR/popup.sh"
 
+# Bind mouse click on the widget
+tmux bind-key -n MouseDown1Status if-shell -F '#{==:#{mouse_status_range},lsf_status}' \
+    "display-popup -w 80% -h 80% -E '$SCRIPTS_DIR/popup.sh'"
+
 # Start daemon (kill any existing instance first to pick up config changes)
 pkill -f "lsf_status.py daemon" 2>/dev/null
 sleep 0.2

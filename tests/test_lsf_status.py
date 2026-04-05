@@ -592,5 +592,244 @@ class TestDB(unittest.TestCase):
         self.assertIsNotNone(row)
 
 
+class TestUnwrapLsf(unittest.TestCase):
+    """
+    Tests for the updated _unwrap_lsf().
+
+    LSF hard-wraps at exactly 78 columns. When a word is split across lines
+    the previous line is exactly 78 chars long — we must join WITHOUT a space.
+    When a line is shorter than 78 chars, the continuation is a logical
+    continuation (e.g. a new sentence) — we join WITH a space.
+    """
+
+    def test_short_continuation_joined_with_space(self):
+        # Previous line is shorter than 78 chars → join with space
+        line1 = "Submitted from host <login01>;"
+        line2 = "  CWD <$HOME>;"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
+        self.assertEqual(result, f"{line1} CWD <$HOME>;")
+
+    def test_78char_continuation_joined_without_space(self):
+        # Previous line is exactly 78 chars → mid-word wrap, join without space
+        line1 = "x" * 78
+        line2 = "  continuation"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
+        self.assertEqual(result, "x" * 78 + "continuation")
+
+    def test_non_continuation_line_kept_separate(self):
+        # A line that does NOT start with whitespace is a new logical line
+        result = lsf_status._unwrap_lsf("line one\nline two")
+        self.assertIn("line one", result)
+        self.assertIn("line two", result)
+        lines = result.splitlines()
+        self.assertEqual(len(lines), 2)
+
+    def test_word_split_across_78char_boundary_reconstructed(self):
+        # Simulate "Project" being split as "Pro" at col 78 and "ject" on next
+        prefix = "x" * 75  # 75 chars of padding
+        line1 = prefix + "Pro"  # exactly 78 chars
+        line2 = "  ject"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
+        self.assertIn(prefix + "Project", result)
+        self.assertNotIn("Pro ject", result)
+
+
+class TestFormatCommand(unittest.TestCase):
+    """
+    Tests for lsf_status._format_command(cmd).
+
+    Rules:
+      - If the command is short (<=40 chars total), return it as-is on one line.
+      - After a semicolon token, always break to a new line with continuation.
+      - A token starting with - or -- triggers a break ONLY if the current
+        line is already longer than 40 chars.
+      - Output is a YAML literal block scalar (indented with 2 spaces).
+      - Each continuation line ends with ' \\' and the next line is indented.
+      - The result must be valid bash when the YAML indentation is stripped.
+    """
+
+    def test_short_command_returned_as_single_line(self):
+        result = lsf_status._format_command("echo hello")
+        # Should be a single indented line, no continuations
+        lines = [l for l in result.splitlines() if l.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("echo hello", result)
+
+    def test_semicolon_always_causes_break(self):
+        result = lsf_status._format_command("echo a; date; sleep 3m")
+        lines = result.splitlines()
+        # Each command after ; should be on its own line
+        cmds = [l.strip().lstrip("\\ ").strip() for l in lines if l.strip()]
+        joined = " ".join(cmds)
+        self.assertIn("echo a", joined)
+        self.assertIn("date", joined)
+        self.assertIn("sleep 3m", joined)
+        # Must have more than one non-empty line
+        non_empty = [l for l in lines if l.strip()]
+        self.assertGreater(len(non_empty), 1)
+
+    def test_long_arg_breaks_when_line_exceeds_40(self):
+        # Build a command where the line is already >40 chars before --arg
+        # "some_binary_with_a_long_name --first-argument" = 46 chars → next --arg breaks
+        cmd = "some_binary_with_a_long_name --first-argument --second-argument"
+        result = lsf_status._format_command(cmd)
+        lines = result.splitlines()
+        non_empty = [l for l in lines if l.strip()]
+        self.assertGreater(len(non_empty), 1)
+
+    def test_short_arg_breaks_when_line_exceeds_40(self):
+        cmd = "some_binary_with_long_name -a -b -c -d -e -f"
+        result = lsf_status._format_command(cmd)
+        lines = result.splitlines()
+        non_empty = [l for l in lines if l.strip()]
+        self.assertGreater(len(non_empty), 1)
+
+    def test_arg_does_not_break_when_line_is_short(self):
+        # Short command: -v should NOT trigger a break
+        result = lsf_status._format_command("ls -l")
+        lines = [l for l in result.splitlines() if l.strip()]
+        self.assertEqual(len(lines), 1)
+
+    def test_continuation_lines_end_with_backslash(self):
+        result = lsf_status._format_command("echo a; date; sleep 3m")
+        # All lines except the last non-empty one must end with ' \'
+        non_empty = [l for l in result.splitlines() if l.strip()]
+        for line in non_empty[:-1]:
+            self.assertTrue(
+                line.rstrip().endswith("\\"),
+                f"Expected line to end with '\\': {line!r}",
+            )
+
+    def test_output_is_indented_for_yaml_literal_block(self):
+        result = lsf_status._format_command("echo hello")
+        for line in result.splitlines():
+            if line.strip():
+                self.assertTrue(
+                    line.startswith("  "),
+                    f"Expected 2-space indent: {line!r}",
+                )
+
+    def test_semicolon_break_preserves_all_commands(self):
+        cmd = "echo host: $(hostname); date; sleep 3m"
+        result = lsf_status._format_command(cmd)
+        self.assertIn("echo host: $(hostname)", result)
+        self.assertIn("date", result)
+        self.assertIn("sleep 3m", result)
+
+
+class TestFormatLsfDetail(unittest.TestCase):
+    """
+    Tests for lsf_status._format_lsf_detail(text).
+
+    The function receives the already-unwrapped output of `bjobs -l` or
+    `bhist -l` and must return a valid YAML string suitable for display
+    in the fzf preview pane (rendered with `bat -l yaml`).
+
+    Transformation rules (from SPEC.md §8.3):
+      1. Dense header fields (e.g. "Job <123>, User <name>, ...") are split
+         into top-level YAML key: value pairs.
+      2. Timestamped event log lines are grouped under an Events: list.
+      3. Resource blocks (MEMORY USAGE, CPU USAGE, etc.) are grouped under
+         a Resources: list.
+      4. The Command field is formatted with smart line-breaking.
+      5. The result is a non-empty string when given non-empty input.
+    """
+
+    HEADER_LINE = (
+        "Job <123456>, User <jdoe>, Project <default>, Status <RUN>, "
+        "Queue <normal>, Command </bin/sleep 3600>"
+    )
+
+    EVENT_LINE = "Mon Apr  5 10:23:45: Submitted from host <login01>;"
+
+    RESOURCE_BLOCK = "MEMORY USAGE:\nMAX MEM: 512 Mbytes;  AVG MEM: 256 Mbytes\n"
+
+    # ------------------------------------------------------------------
+    # 1. Header field splitting → YAML key: value
+    # ------------------------------------------------------------------
+
+    def test_header_job_id_becomes_key_value(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        self.assertIn("Job:", result)
+        self.assertIn("123456", result)
+
+    def test_header_user_becomes_key_value(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        self.assertIn("User:", result)
+        self.assertIn("jdoe", result)
+
+    def test_header_status_becomes_key_value(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        self.assertIn("Status:", result)
+        self.assertIn("RUN", result)
+
+    def test_header_queue_becomes_key_value(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        self.assertIn("Queue:", result)
+        self.assertIn("normal", result)
+
+    def test_header_fields_are_on_separate_lines(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        lines = result.splitlines()
+        job_lines = [l for l in lines if l.startswith("Job:")]
+        user_lines = [l for l in lines if l.startswith("User:")]
+        self.assertTrue(len(job_lines) >= 1)
+        self.assertTrue(len(user_lines) >= 1)
+        self.assertNotEqual(job_lines[0], user_lines[0])
+
+    # ------------------------------------------------------------------
+    # 2. Event log lines grouped under Events:
+    # ------------------------------------------------------------------
+
+    def test_event_log_line_is_preserved(self):
+        result = lsf_status._format_lsf_detail(self.EVENT_LINE)
+        self.assertIn("Submitted from host", result)
+        self.assertIn("login01", result)
+
+    def test_event_log_timestamp_is_preserved(self):
+        result = lsf_status._format_lsf_detail(self.EVENT_LINE)
+        self.assertIn("10:23:45", result)
+
+    def test_event_log_grouped_under_events_key(self):
+        result = lsf_status._format_lsf_detail(self.EVENT_LINE)
+        self.assertIn("Events:", result)
+
+    # ------------------------------------------------------------------
+    # 3. Resource blocks grouped under Resources:
+    # ------------------------------------------------------------------
+
+    def test_memory_usage_block_preserved(self):
+        result = lsf_status._format_lsf_detail(self.RESOURCE_BLOCK)
+        self.assertIn("MEMORY USAGE", result)
+        self.assertIn("512 Mbytes", result)
+
+    def test_avg_mem_preserved(self):
+        result = lsf_status._format_lsf_detail(self.RESOURCE_BLOCK)
+        self.assertIn("AVG MEM", result)
+
+    def test_resource_block_grouped_under_resources_key(self):
+        result = lsf_status._format_lsf_detail(self.RESOURCE_BLOCK)
+        self.assertIn("Resources:", result)
+
+    # ------------------------------------------------------------------
+    # 4. General contract
+    # ------------------------------------------------------------------
+
+    def test_returns_non_empty_string_for_non_empty_input(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        self.assertIsInstance(result, str)
+        self.assertGreater(len(result.strip()), 0)
+
+    def test_returns_empty_string_for_empty_input(self):
+        result = lsf_status._format_lsf_detail("")
+        self.assertEqual(result.strip(), "")
+
+    def test_full_output_contains_no_angle_bracket_pairs_in_header_lines(self):
+        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
+        job_line = next(l for l in result.splitlines() if l.startswith("Job:"))
+        self.assertNotIn("<", job_line)
+        self.assertNotIn(">", job_line)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
