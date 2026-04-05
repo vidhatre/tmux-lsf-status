@@ -16,7 +16,7 @@ CACHE_SEC=$(tmux show-option -gqv "@lsf-status-preview-cache")
 
 $PY list | fzf \
     --ansi \
-    --query='!\[x\] ' \
+    --query='!^[x]' \
     --prompt="LSF> " \
     --header="^X:dismiss  ^P:preview  Enter:copy  Esc:close" \
     --layout=reverse \
