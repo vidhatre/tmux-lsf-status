@@ -594,76 +594,74 @@ class TestDB(unittest.TestCase):
 
 class TestUnwrapLsf(unittest.TestCase):
     """
-    Tests for the updated _unwrap_lsf().
+    Tests for _unwrap_lsf().
 
-    LSF hard-wraps at exactly 78 columns. When a word is split across lines
-    the previous line is exactly 78 chars long — we must join WITHOUT a space.
-    When a line is shorter than 78 chars, the continuation is a logical
-    continuation (e.g. a new sentence) — we join WITH a space.
+    LSF's bjobs -l / bhist -l output uses a fixed 21-space indentation to
+    mark continuation lines. The correct unwrapping strategy is:
+      - If a line starts with exactly 21 spaces, it is a continuation.
+        Strip the 21 spaces and concatenate DIRECTLY (no space insertion).
+      - Otherwise it is a new top-level line.
 
-    Certain blocks (SCHEDULING PARAMETERS, EXTERNAL MESSAGES,
-    RESOURCE REQUIREMENT DETAILS) must be preserved verbatim — their
-    internal newlines and indentation must NOT be flattened.
+    This is unconditional: we never check line lengths. If the original
+    string had a space before the wrap point, that space is preserved at
+    the end of the previous line. If it was a mid-word wrap, there is no
+    space to insert.
+
+    Blocks in _PRESERVE_BLOCKS (SCHEDULING PARAMETERS, EXTERNAL MESSAGES,
+    RESOURCE REQUIREMENT DETAILS) keep their internal newlines verbatim.
     """
 
-    def test_short_continuation_joined_with_space(self):
-        line1 = "Submitted from host <login01>;"
-        line2 = "  CWD <$HOME>;"
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
-        self.assertEqual(result, f"{line1} CWD <$HOME>;")
+    INDENT = " " * 21
 
-    def test_78char_continuation_joined_without_space(self):
-        line1 = "x" * 78
-        line2 = "  continuation"
+    def test_continuation_joined_directly_no_space(self):
+        """Mid-word wrap: 21-space continuation must join WITHOUT a space."""
+        line1 = "Job <7137837>, User <vidhatre>, Project <23012.02.cad.hawit.smoke>, Status <RUN"
+        line2 = self.INDENT + ">, Queue <normal>, Job Priority <50>;"
         result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
-        self.assertEqual(result, "x" * 78 + "continuation")
+        self.assertIn("Status <RUN>", result)
+        self.assertNotIn("RUN >", result)
+
+    def test_continuation_preserves_space_when_wrapped_at_word_boundary(self):
+        """If LSF wrapped at a space, the space is at end of line1 — preserved."""
+        line1 = "Submitted from host <login01>, CWD <$HOME>, User "
+        line2 = self.INDENT + "Priority <50>;"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
+        self.assertIn("User Priority", result)
+
+    def test_multiple_continuations_all_joined_directly(self):
+        """Three consecutive 21-space continuations must all join without spaces."""
+        line1 = "A" * 57 + "Pri"
+        line2 = self.INDENT + "or"
+        line3 = self.INDENT + "ity"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}\n{line3}")
+        self.assertIn("Priority", result)
+        self.assertNotIn("Pri or", result)
+        self.assertNotIn("or ity", result)
+
+    def test_residual_space_maxmem_fixed(self):
+        """
+        Regression: 'maxmem' must not become 'm axmem'.
+        LSF wraps at column 77 here (not 78), which broke the old length check.
+        """
+        line1 = "Requested Resources <select[((sles12||sles15)) && m"
+        line2 = self.INDENT + "axmem >= 1024] rusage[mem=1024]>;"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
+        self.assertIn("maxmem", result)
+        self.assertNotIn("m axmem", result)
+
+    def test_residual_space_hostname_fixed(self):
+        """Regression: 'hostname' must not become 'ho stname'."""
+        line1 = "Command <echo host: $(ho"
+        line2 = self.INDENT + "stname); date; sleep 3m>"
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
+        self.assertIn("hostname", result)
+        self.assertNotIn("ho stname", result)
 
     def test_non_continuation_line_kept_separate(self):
+        """A line that does NOT start with 21 spaces is a new top-level line."""
         result = lsf_status._unwrap_lsf("line one\nline two")
         lines = result.splitlines()
         self.assertEqual(len(lines), 2)
-
-    def test_word_split_across_78char_boundary_reconstructed(self):
-        prefix = "x" * 75
-        line1 = prefix + "Pro"  # exactly 78 chars
-        line2 = "  ject"
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
-        self.assertIn(prefix + "Project", result)
-        self.assertNotIn("Pro ject", result)
-
-    def test_multiple_wraps_preserve_78char_boundary(self):
-        """
-        If a line wraps multiple times, the 78-character check must evaluate
-        the length of the physical line, NOT the accumulated sentence length.
-        Regression test for 'Job Pri ority', 'Pro ject', 'sw.cpu .any.all'.
-        """
-        indent = " " * 21
-        # line1: exactly 78 chars, ends mid-word "Pri"
-        line1 = "A" * 75 + "Pri"
-        # line2: exactly 78 chars, ends mid-word "Smo"
-        # content must be exactly 57 chars (78 - 21 indent)
-        content2 = "ority <50>, Queue <normal>, Project <23012.cad.Smo"
-        content2 = content2 + "x" * (57 - len(content2))
-        line2 = indent + content2
-        # line3: continuation of "Smo..." → "ke>"
-        line3 = indent + "ke>"
-
-        self.assertEqual(len(line1), 78)
-        self.assertEqual(len(line2), 78)
-
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}\n{line3}")
-
-        # line1 + line2: "Pri" + "ority" — no space
-        self.assertIn("Priority", result)
-        self.assertNotIn("Pri ority", result)
-        # line2 + line3: "Smo..." + "ke>" — no space (joined without space)
-        self.assertNotIn("Smo ke>", result)
-        self.assertNotIn("Smo  ke>", result)
-        # The full join must end with the content of line3 directly appended
-        self.assertTrue(
-            result.endswith("ke>"),
-            f"Expected result to end with 'ke>', got: {result[-20:]!r}",
-        )
 
     def test_scheduling_parameters_block_preserved_verbatim(self):
         """SCHEDULING PARAMETERS: block must keep its internal newlines."""
@@ -677,7 +675,6 @@ class TestUnwrapLsf(unittest.TestCase):
         self.assertIn("r15s   r1m  r15m", result)
         self.assertIn("loadSched", result)
         self.assertIn("loadStop", result)
-        # Must still be multi-line
         self.assertGreater(result.count("\n"), 1)
 
     def test_external_messages_block_preserved_verbatim(self):
@@ -710,14 +707,10 @@ class TestUnwrapLsf(unittest.TestCase):
             "SCHEDULING PARAMETERS:\n"
             " loadSched   -    1.1\n"
             "\n"
-            "Normal line that is quite long and wraps\n"
-            "  continuation of normal line\n"
+            "Normal line that wraps mid-wo\n" + " " * 21 + "rd here\n"
         )
         result = lsf_status._unwrap_lsf(text)
-        self.assertIn(
-            "Normal line that is quite long and wraps continuation of normal line",
-            result,
-        )
+        self.assertIn("Normal line that wraps mid-word here", result)
 
 
 class TestFormatCommand(unittest.TestCase):

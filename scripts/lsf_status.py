@@ -213,20 +213,24 @@ _PRESERVE_BLOCKS = {
 }
 
 
+_LSF_CONTINUATION_INDENT = " " * 21
+
+
 def _unwrap_lsf_parsed(text: str) -> list:
     """
     Internal version of _unwrap_lsf that returns a mixed list:
       - str  → a normal unwrapped line
       - tuple(str, str) → (header, body) for a preserved verbatim block
 
-    LSF hard-wraps at exactly 78 columns:
-      - Previous *physical* line exactly 78 chars: mid-word wrap → join WITHOUT space.
-      - Previous *physical* line shorter: logical continuation → join WITH space.
+    LSF uses a fixed 21-space indentation to mark continuation lines.
+    The correct strategy is unconditional direct concatenation:
+      - Strip the 21 spaces and join directly — NO space insertion.
+      - If the original string had a space before the wrap point, that
+        space is preserved at the end of the previous physical line.
+      - If it was a mid-word wrap, there is no space to insert.
 
-    IMPORTANT: we track the length of the previous *physical* line (before
-    any joining), not the length of the accumulated result[-1] string.
-    result[-1] grows with every join, so checking len(result[-1]) == 78
-    only works for the first continuation and breaks on subsequent ones.
+    This completely replaces the brittle len==78 heuristic which failed
+    whenever LSF wrapped at column 77, 76, or 79.
 
     Blocks in _PRESERVE_BLOCKS keep their internal newlines/indentation
     exactly as-is; the block ends at the first blank line.
@@ -235,7 +239,6 @@ def _unwrap_lsf_parsed(text: str) -> list:
     result: list = []
     preserve_header: str | None = None
     preserve_body: list[str] = []
-    last_physical_len: int = 0  # length of the previous physical line
 
     for line in lines:
         stripped = line.strip()
@@ -243,7 +246,6 @@ def _unwrap_lsf_parsed(text: str) -> list:
         if stripped in _PRESERVE_BLOCKS:
             preserve_header = stripped
             preserve_body = []
-            last_physical_len = len(line)
             continue
 
         if preserve_header is not None:
@@ -253,26 +255,18 @@ def _unwrap_lsf_parsed(text: str) -> list:
                 preserve_body = []
             else:
                 preserve_body.append(line)
-            last_physical_len = len(line)
             continue
 
-        if line and line[0] in (" ", "\t") and result:
+        # LSF continuation: exactly 21 spaces of indentation
+        if line.startswith(_LSF_CONTINUATION_INDENT) and result:
             last = result[-1]
+            continuation = line[len(_LSF_CONTINUATION_INDENT) :]
             if isinstance(last, str):
-                # Use the physical length of the PREVIOUS line, not the
-                # accumulated sentence length.
-                if last_physical_len == 78:
-                    result[-1] = last + line.strip()
-                else:
-                    result[-1] = last + " " + line.strip()
+                result[-1] = last + continuation
             else:
-                result.append(line.strip())
-            # A continuation line: update last_physical_len to THIS line's
-            # length so the NEXT continuation knows what came before it.
-            last_physical_len = len(line)
+                result.append(continuation)
         else:
             result.append(line)
-            last_physical_len = len(line)
 
     if preserve_header is not None:
         result.append((preserve_header, "\n".join(preserve_body)))
