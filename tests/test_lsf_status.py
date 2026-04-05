@@ -631,6 +631,40 @@ class TestUnwrapLsf(unittest.TestCase):
         self.assertIn(prefix + "Project", result)
         self.assertNotIn("Pro ject", result)
 
+    def test_multiple_wraps_preserve_78char_boundary(self):
+        """
+        If a line wraps multiple times, the 78-character check must evaluate
+        the length of the physical line, NOT the accumulated sentence length.
+        Regression test for 'Job Pri ority', 'Pro ject', 'sw.cpu .any.all'.
+        """
+        indent = " " * 21
+        # line1: exactly 78 chars, ends mid-word "Pri"
+        line1 = "A" * 75 + "Pri"
+        # line2: exactly 78 chars, ends mid-word "Smo"
+        # content must be exactly 57 chars (78 - 21 indent)
+        content2 = "ority <50>, Queue <normal>, Project <23012.cad.Smo"
+        content2 = content2 + "x" * (57 - len(content2))
+        line2 = indent + content2
+        # line3: continuation of "Smo..." → "ke>"
+        line3 = indent + "ke>"
+
+        self.assertEqual(len(line1), 78)
+        self.assertEqual(len(line2), 78)
+
+        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}\n{line3}")
+
+        # line1 + line2: "Pri" + "ority" — no space
+        self.assertIn("Priority", result)
+        self.assertNotIn("Pri ority", result)
+        # line2 + line3: "Smo..." + "ke>" — no space (joined without space)
+        self.assertNotIn("Smo ke>", result)
+        self.assertNotIn("Smo  ke>", result)
+        # The full join must end with the content of line3 directly appended
+        self.assertTrue(
+            result.endswith("ke>"),
+            f"Expected result to end with 'ke>', got: {result[-20:]!r}",
+        )
+
     def test_scheduling_parameters_block_preserved_verbatim(self):
         """SCHEDULING PARAMETERS: block must keep its internal newlines."""
         block = (

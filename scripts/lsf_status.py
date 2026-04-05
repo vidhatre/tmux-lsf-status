@@ -220,8 +220,13 @@ def _unwrap_lsf_parsed(text: str) -> list:
       - tuple(str, str) → (header, body) for a preserved verbatim block
 
     LSF hard-wraps at exactly 78 columns:
-      - Previous line exactly 78 chars: mid-word wrap → join WITHOUT space.
-      - Previous line shorter: logical continuation → join WITH space.
+      - Previous *physical* line exactly 78 chars: mid-word wrap → join WITHOUT space.
+      - Previous *physical* line shorter: logical continuation → join WITH space.
+
+    IMPORTANT: we track the length of the previous *physical* line (before
+    any joining), not the length of the accumulated result[-1] string.
+    result[-1] grows with every join, so checking len(result[-1]) == 78
+    only works for the first continuation and breaks on subsequent ones.
 
     Blocks in _PRESERVE_BLOCKS keep their internal newlines/indentation
     exactly as-is; the block ends at the first blank line.
@@ -230,6 +235,7 @@ def _unwrap_lsf_parsed(text: str) -> list:
     result: list = []
     preserve_header: str | None = None
     preserve_body: list[str] = []
+    last_physical_len: int = 0  # length of the previous physical line
 
     for line in lines:
         stripped = line.strip()
@@ -237,6 +243,7 @@ def _unwrap_lsf_parsed(text: str) -> list:
         if stripped in _PRESERVE_BLOCKS:
             preserve_header = stripped
             preserve_body = []
+            last_physical_len = len(line)
             continue
 
         if preserve_header is not None:
@@ -246,19 +253,26 @@ def _unwrap_lsf_parsed(text: str) -> list:
                 preserve_body = []
             else:
                 preserve_body.append(line)
+            last_physical_len = len(line)
             continue
 
         if line and line[0] in (" ", "\t") and result:
             last = result[-1]
             if isinstance(last, str):
-                if len(last) == 78:
+                # Use the physical length of the PREVIOUS line, not the
+                # accumulated sentence length.
+                if last_physical_len == 78:
                     result[-1] = last + line.strip()
                 else:
                     result[-1] = last + " " + line.strip()
             else:
                 result.append(line.strip())
+            # A continuation line: update last_physical_len to THIS line's
+            # length so the NEXT continuation knows what came before it.
+            last_physical_len = len(line)
         else:
             result.append(line)
+            last_physical_len = len(line)
 
     if preserve_header is not None:
         result.append((preserve_header, "\n".join(preserve_body)))
