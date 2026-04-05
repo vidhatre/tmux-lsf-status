@@ -1,0 +1,65 @@
+Job: 7152116
+User: vidhatre
+Project: 23012.02.cad.hawit.smoke
+Status: RUN
+Queue: normal
+License Project: default
+Service Class: core_pd_sc
+Job Priority: 50
+Command: |
+  echo host: $(hostname); \
+  date; \
+  sleep 3m
+
+Events:
+  - |
+    Sun Apr  5 15:45:37: Submitted from host <vl-vidhatre-gridecdb@GRIDECDB>,
+        CWD <$HOME>,
+        Requested Resources <select[((sles12||sles15)) && maxmem >= 1024] rusage[mem=1024]>,
+        User Priority <50>;
+  - |
+    Sun Apr  5 15:45:56: Started on <iad-colo2-t11-11@GRIDECDB>,
+        Execution Home </usr2/vidhatre>,
+        Execution CWD </usr2/vidhatre>;
+  - |
+    Sun Apr  5 15:49:15: Done successfully. The CPU time used is 12.1 seconds.
+
+Resources:
+  - |
+    Job Description: NBI=36fc6687-3a9d-46bb-d880-7ef3837118f2
+  - |
+    Esub: joberr predict
+  - |
+    Share group charged: /QCOM/sw/sw.cpu/sw.cpu.any/sw.cpu.any.all/sw.cpu.any.all.p2/sw.cpu.any.all.p2.lsf.gridecdb/vidhatre
+  - |
+    RUNLIMIT 10080.0 min
+  - |
+    MEMLIMIT 5730304 K ESTIMATED_RUNTIME: 15.0 min based on user-provided runtime estimation.
+  - |
+    MEMORY USAGE: MAX MEM: 9 Mbytes;
+         AVG MEM: 6 Mbytes;
+         MEM Efficiency: 0.85%
+  - |
+    CPU USAGE: CPU PEAK: 0.15 ;
+         CPU PEAK DURATION: 73 second(s) ;
+         CPU AVERAGE EFFICIENCY: 5.02% ;
+         CPU PEAK EFFICIENCY: 15.07%
+  - |
+    PENDING TIME DETAILS: Eligible pending time (seconds):      19 Ineligible pending time (seconds):   0
+  - |
+    SCHEDULING PARAMETERS:
+               r15s   r1m  r15m   ut      pg    io   ls    it    tmp    swp    mem
+     loadSched   -    1.1    -   0.96  1500.0     -    -     -     5M     -   1000M
+     loadStop    -     -     -     -       -     -    -     -     -      -      -
+     freevar mountcount processcount
+     loadSched    5.0     1200.0       2500.0
+     loadStop      -          -            -
+  - |
+    EXTERNAL MESSAGES:
+    MSG_ID FROM       POST_TIME      MESSAGE                             ATTACHMENT
+    0      vidhatre   Apr  5 15:45   job starting in a sles12 container on yellow-only host    N
+  - |
+    RESOURCE REQUIREMENT DETAILS:
+    Combined: select[((((sles12||sles15))&&maxmem>=1024) && (health == ok )) && (ty
+              pe == any)] order[-maxmem:-mem:-slots:r15s:pg] rusage[mem=1024.00] spa
+              n[hosts=1]

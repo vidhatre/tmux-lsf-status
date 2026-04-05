@@ -970,5 +970,52 @@ class TestFormatLsfDetail(unittest.TestCase):
         self.assertNotIn(">", job_line)
 
 
+class TestSnapshot(unittest.TestCase):
+    """
+    Golden snapshot tests for the end-to-end LSF detail formatting pipeline.
+
+    Each test reads a raw fixture file (tests/fixtures/snapshot_NN_raw.txt)
+    that contains the exact bytes of a real bjobs -l / bhist -l output,
+    runs it through _format_lsf_detail(), and asserts byte-for-byte equality
+    against the corresponding expected file (snapshot_NN_expected.yaml).
+
+    To update a snapshot after an intentional formatting change:
+      1. Run the pipeline manually and verify the new output looks correct.
+      2. Overwrite the expected file:
+           python3 -c "
+           import sys; sys.path.insert(0, 'scripts'); import lsf_status
+           from pathlib import Path
+           raw = Path('tests/fixtures/snapshot_01_raw.txt').read_text()
+           Path('tests/fixtures/snapshot_01_expected.yaml').write_text(
+               lsf_status._format_lsf_detail(raw))
+           "
+      3. Commit both the updated expected file and the code change together.
+    """
+
+    FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+    def _run_snapshot(self, name: str) -> None:
+        raw_path = self.FIXTURES_DIR / f"{name}_raw.txt"
+        expected_path = self.FIXTURES_DIR / f"{name}_expected.yaml"
+        raw_text = raw_path.read_text()
+        expected_text = expected_path.read_text()
+        actual_text = lsf_status._format_lsf_detail(raw_text)
+        self.assertMultiLineEqual(
+            expected_text,
+            actual_text,
+            f"Output does not match golden snapshot: {expected_path.name}\n"
+            f"To update: overwrite {expected_path.name} with the new output "
+            f"after verifying it is correct.",
+        )
+
+    def test_snapshot_01_bjobs_done_job(self):
+        """
+        Full bjobs -l output for a DONE job (job 7152116).
+        Covers: multi-wrap header fields, hostname/maxmem mid-word joins,
+        command semicolon breaking, event comma breaking, preserved tables.
+        """
+        self._run_snapshot("snapshot_01")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
