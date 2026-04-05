@@ -1,65 +1,102 @@
 # tmux-lsf-status
 
-A persistent LSF job tracking plugin for Tmux, featuring a status bar widget and an interactive `fzf`-driven popup for quick job management.
+A persistent LSF job tracking plugin for Tmux. Provides a compact status bar
+widget and an interactive `fzf`-driven popup for quick job inspection and
+management.
 
 ## Features
 
-- **Persistent Tracking:** Uses a local SQLite database (via Python3) to track job states, surviving LSF's ~15-minute purge window.
-- **Status Bar Widget:** Compact, colorful summary of RUN, PEND, and Error states right in your tmux status bar.
-- **Interactive Popup:** Press `prefix + Q` (configurable) to open an `fzf` window showing all recent jobs. Press `Enter` on any job to copy its ID to your tmux buffer (and system clipboard).
-- **Preview Pane:** Highlights a job in the popup to see full `bjobs -l` or `bhist -l` details instantly.
-- **Low Impact:** Polling is completely decoupled from rendering. The daemon polls LSF every 3 minutes (configurable) in the background, ensuring your tmux status bar never hangs or stutters.
+- **Persistent Tracking:** Uses a local SQLite database to track job states,
+  surviving LSF's ~15-minute purge window.
+- **Instant Status Bar:** A background daemon writes a pre-rendered status
+  string to a flat file. Tmux reads it with `cat` — zero latency, zero CPU.
+- **Smart Preview Caching:** `bjobs -l` / `bhist -l` output is cached in
+  SQLite. Terminal jobs (`DONE`/`EXIT`) are cached forever. Active jobs are
+  re-fetched after a configurable threshold (default: 5 minutes).
+- **Interactive Popup:** Press `prefix + Q` to open an `fzf` window listing
+  all known jobs. Press `Enter` to copy a Job ID to your tmux buffer.
+- **Dismiss Workflow:** Press `Ctrl-X` on any job to toggle it dismissed.
+  Dismissed jobs are hidden from the status bar count and from the popup by
+  default (clear the search to reveal them). Old dismissed jobs are
+  automatically pruned after a configurable number of days (default: 7).
+- **Safe by Design:** `fzf` extracts only the numeric Job ID (`{2}`) before
+  passing it to any script. Job names containing shell metacharacters
+  (`$()`, `;`, quotes) are never evaluated by the shell.
 
 ## Requirements
 
-- `tmux` (2.1 and above)
-- `python3` (built-in SQLite module used for state management)
-- `fzf` (for the interactive popup)
-- `jq` (optional, but recommended for faster JSON parsing if your LSF supports it)
+- `tmux` >= 2.1
+- `python3` (standard library only — no pip dependencies)
+- `fzf` >= 0.42.0
 - LSF environment (`bjobs`, `bhist`)
 
 ## Installation
 
 ### Via TPM (Tmux Plugin Manager)
 
-1. Add plugin to the list of TPM plugins in `~/.tmux.conf`:
+1. Add the plugin to your `~/.tmux.conf`:
    ```tmux
-   set -g @plugin '<username>/tmux-lsf-status'
+   set -g @plugin '<your-github-username>/tmux-lsf-status'
    ```
-2. Hit `prefix + I` to fetch the plugin and source it.
-3. Add `#{lsf_status}` to your `status-right` or `status-left` option in `~/.tmux.conf`:
+2. Add `#{lsf_status}` to your status line:
    ```tmux
    set -g status-right '#{lsf_status} %H:%M %d-%b-%y'
    ```
+3. Press `prefix + I` to install.
 
 ## Configuration
 
-You can customize the plugin by setting the following options in your `~/.tmux.conf`:
+All options are set in `~/.tmux.conf` with `set -g`.
 
-```tmux
-# Change the default polling interval (in seconds, default: 180)
-set -g @lsf-status-interval 180
+| Option | Default | Description |
+|---|---|---|
+| `@lsf-status-interval` | `180` | Daemon poll interval in seconds |
+| `@lsf-status-key` | `Q` | Key to open the popup (`prefix + Q`) |
+| `@lsf-status-preview-cache` | `300` | Seconds before re-fetching active job detail |
+| `@lsf-status-prune-days` | `7` | Days before dismissed jobs are deleted (0 = never) |
+| `@lsf-status-show-zero` | `off` | Show `LSF 0` when no jobs are active |
+| `@lsf-status-icon-run` | `▶` | Icon for running jobs |
+| `@lsf-status-color-run` | `green` | Color for running jobs |
+| `@lsf-status-icon-pend` | `⏳` | Icon for pending jobs |
+| `@lsf-status-color-pend` | `yellow` | Color for pending jobs |
+| `@lsf-status-icon-done` | `✔` | Icon for completed jobs |
+| `@lsf-status-color-done` | `cyan` | Color for completed jobs |
+| `@lsf-status-icon-err` | `✖` | Icon for errored/suspended jobs |
+| `@lsf-status-color-err` | `red` | Color for errored/suspended jobs |
 
-# Change the default popup keybinding (default: 'Q')
-# Use 'prefix + Q' to open the popup
-set -g @lsf-status-key 'Q'
+## Popup Keybindings
 
-# Customize the icons and colors shown in the status bar
-set -g @lsf-status-icon-run '▶'
-set -g @lsf-status-color-run 'green'
+| Key | Action |
+|---|---|
+| `Enter` | Copy Job ID to tmux buffer |
+| `Ctrl-X` | Toggle dismiss (hide from status bar) |
+| `Ctrl-P` | Toggle preview pane |
+| `Esc` | Close popup |
 
-set -g @lsf-status-icon-pend '⏳'
-set -g @lsf-status-color-pend 'yellow'
+The popup opens with dismissed jobs hidden by default (`!^[x]` filter).
+Clear the search bar with `Backspace` to reveal them.
 
-set -g @lsf-status-icon-err '✖'
-set -g @lsf-status-color-err 'red'
+## Architecture
 
-# Show 'LSF 0' when no jobs are running (default: off)
-set -g @lsf-status-show-zero 'off'
+```
+tmux-lsf-status.tmux   TPM entry point — starts daemon, wires #{lsf_status}
+scripts/
+  lsf_status.py        Core Python engine (DB, polling, caching, widget)
+  popup.sh             Thin fzf wrapper (~25 lines)
+tests/
+  test_lsf_status.py   Python unittest suite (run with: make test)
 ```
 
-## How it works
+The daemon (`lsf_status.py daemon`) polls `bjobs` every N seconds, updates
+the SQLite database at `$XDG_DATA_HOME/tmux-lsf-status/jobs.db`, and writes
+the pre-rendered tmux color string to `widget.txt` in the same directory.
+Tmux reads `widget.txt` via `#(cat ...)` — the status bar never blocks on
+a database query or LSF call.
 
-The plugin starts a lightweight background daemon (`scripts/daemon.sh`) that periodically polls LSF using `bjobs`. The parsed results are stored in a local SQLite database (`~/.local/share/tmux-lsf-status/jobs.db`) using a Python wrapper (`scripts/db.py`).
+## Development
 
-The status bar widget and the popup UI simply query this local database, meaning they are instant and never block your tmux interface waiting on remote LSF queries.
+```bash
+make test   # Run the full test suite
+```
+
+See `AGENTS.md` for architectural rules and development guidelines.
