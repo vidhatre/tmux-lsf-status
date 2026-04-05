@@ -180,6 +180,24 @@ def toggle_dismiss(conn: sqlite3.Connection, job_id: str) -> None:
     conn.commit()
 
 
+def prune_old_jobs(conn: sqlite3.Connection, prune_days: int = 7) -> None:
+    """
+    Delete dismissed jobs not seen within prune_days.
+    Setting prune_days=0 disables pruning entirely.
+    """
+    if prune_days <= 0:
+        return
+    conn.execute(
+        """
+        DELETE FROM jobs
+        WHERE dismissed = 1
+          AND last_seen < datetime('now', ? )
+    """,
+        (f"-{prune_days} days",),
+    )
+    conn.commit()
+
+
 # ---------------------------------------------------------------------------
 # LSF fetching & preview caching
 # ---------------------------------------------------------------------------
@@ -367,6 +385,13 @@ def _poll_lsf(conn: sqlite3.Connection) -> None:
         pass  # Unexpected output format
 
     write_widget_file(conn)
+
+    # Prune old dismissed jobs (configurable, default 7 days, 0 = disabled)
+    try:
+        prune_days = int(_tmux_option("@lsf-status-prune-days", "7"))
+    except ValueError:
+        prune_days = 7
+    prune_old_jobs(conn, prune_days)
 
 
 def run_daemon(interval: int = 180) -> None:

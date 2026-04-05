@@ -496,6 +496,101 @@ class TestDB(unittest.TestCase):
         content = lsf_status.get_widget_path().read_text()
         self.assertEqual(content.strip(), "")
 
+    # ------------------------------------------------------------------
+    # Pruning
+    # ------------------------------------------------------------------
+    def test_prune_removes_old_dismissed_jobs(self):
+        """Jobs dismissed and last seen > prune_days ago must be deleted."""
+        self._seed(
+            [
+                {
+                    "JOBID": "1",
+                    "STAT": "DONE",
+                    "JOB_NAME": "j",
+                    "QUEUE": "q",
+                    "SUBMIT_TIME": "",
+                    "START_TIME": "",
+                    "EXEC_HOST": "",
+                }
+            ]
+        )
+        self.conn.execute(
+            "UPDATE jobs SET dismissed=1, last_seen=datetime('now', '-8 days') WHERE id='1'"
+        )
+        self.conn.commit()
+        lsf_status.prune_old_jobs(self.conn, prune_days=7)
+        row = self.conn.execute("SELECT id FROM jobs WHERE id='1'").fetchone()
+        self.assertIsNone(row)
+
+    def test_prune_keeps_recent_dismissed_jobs(self):
+        """Jobs dismissed but last seen within prune_days must be kept."""
+        self._seed(
+            [
+                {
+                    "JOBID": "1",
+                    "STAT": "DONE",
+                    "JOB_NAME": "j",
+                    "QUEUE": "q",
+                    "SUBMIT_TIME": "",
+                    "START_TIME": "",
+                    "EXEC_HOST": "",
+                }
+            ]
+        )
+        self.conn.execute(
+            "UPDATE jobs SET dismissed=1, last_seen=datetime('now', '-1 days') WHERE id='1'"
+        )
+        self.conn.commit()
+        lsf_status.prune_old_jobs(self.conn, prune_days=7)
+        row = self.conn.execute("SELECT id FROM jobs WHERE id='1'").fetchone()
+        self.assertIsNotNone(row)
+
+    def test_prune_ignores_active_jobs(self):
+        """Active (non-dismissed) jobs must never be pruned regardless of age."""
+        self._seed(
+            [
+                {
+                    "JOBID": "1",
+                    "STAT": "RUN",
+                    "JOB_NAME": "j",
+                    "QUEUE": "q",
+                    "SUBMIT_TIME": "",
+                    "START_TIME": "",
+                    "EXEC_HOST": "",
+                }
+            ]
+        )
+        self.conn.execute(
+            "UPDATE jobs SET dismissed=0, last_seen=datetime('now', '-30 days') WHERE id='1'"
+        )
+        self.conn.commit()
+        lsf_status.prune_old_jobs(self.conn, prune_days=7)
+        row = self.conn.execute("SELECT id FROM jobs WHERE id='1'").fetchone()
+        self.assertIsNotNone(row)
+
+    def test_prune_disabled_when_prune_days_is_zero(self):
+        """Setting prune_days=0 must disable pruning entirely."""
+        self._seed(
+            [
+                {
+                    "JOBID": "1",
+                    "STAT": "DONE",
+                    "JOB_NAME": "j",
+                    "QUEUE": "q",
+                    "SUBMIT_TIME": "",
+                    "START_TIME": "",
+                    "EXEC_HOST": "",
+                }
+            ]
+        )
+        self.conn.execute(
+            "UPDATE jobs SET dismissed=1, last_seen=datetime('now', '-30 days') WHERE id='1'"
+        )
+        self.conn.commit()
+        lsf_status.prune_old_jobs(self.conn, prune_days=0)
+        row = self.conn.execute("SELECT id FROM jobs WHERE id='1'").fetchone()
+        self.assertIsNotNone(row)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
