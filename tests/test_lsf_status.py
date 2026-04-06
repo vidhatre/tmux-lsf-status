@@ -594,123 +594,28 @@ class TestDB(unittest.TestCase):
 
 class TestUnwrapLsf(unittest.TestCase):
     """
-    Tests for _unwrap_lsf().
+    Smoke tests for _unwrap_lsf().
 
-    LSF's bjobs -l / bhist -l output uses a fixed 21-space indentation to
-    mark continuation lines. The correct unwrapping strategy is:
-      - If a line starts with exactly 21 spaces, it is a continuation.
-        Strip the 21 spaces and concatenate DIRECTLY (no space insertion).
-      - Otherwise it is a new top-level line.
-
-    This is unconditional: we never check line lengths. If the original
-    string had a space before the wrap point, that space is preserved at
-    the end of the previous line. If it was a mid-word wrap, there is no
-    space to insert.
-
-    Blocks in _PRESERVE_BLOCKS (SCHEDULING PARAMETERS, EXTERNAL MESSAGES,
-    RESOURCE REQUIREMENT DETAILS) keep their internal newlines verbatim.
+    The full behavioral contract (21-space stripping, mid-word joins,
+    preserved blocks, residual-space regressions) is covered by the
+    golden snapshot test in TestSnapshot. These two tests guard only
+    the basic contract so a catastrophic breakage is caught quickly.
     """
 
     INDENT = " " * 21
 
     def test_continuation_joined_directly_no_space(self):
-        """Mid-word wrap: 21-space continuation must join WITHOUT a space."""
+        """Core contract: 21-space continuation joins WITHOUT a space."""
         line1 = "Job <7137837>, User <vidhatre>, Project <23012.02.cad.hawit.smoke>, Status <RUN"
         line2 = self.INDENT + ">, Queue <normal>, Job Priority <50>;"
         result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
         self.assertIn("Status <RUN>", result)
         self.assertNotIn("RUN >", result)
 
-    def test_continuation_preserves_space_when_wrapped_at_word_boundary(self):
-        """If LSF wrapped at a space, the space is at end of line1 — preserved."""
-        line1 = "Submitted from host <login01>, CWD <$HOME>, User "
-        line2 = self.INDENT + "Priority <50>;"
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
-        self.assertIn("User Priority", result)
-
-    def test_multiple_continuations_all_joined_directly(self):
-        """Three consecutive 21-space continuations must all join without spaces."""
-        line1 = "A" * 57 + "Pri"
-        line2 = self.INDENT + "or"
-        line3 = self.INDENT + "ity"
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}\n{line3}")
-        self.assertIn("Priority", result)
-        self.assertNotIn("Pri or", result)
-        self.assertNotIn("or ity", result)
-
-    def test_residual_space_maxmem_fixed(self):
-        """
-        Regression: 'maxmem' must not become 'm axmem'.
-        LSF wraps at column 77 here (not 78), which broke the old length check.
-        """
-        line1 = "Requested Resources <select[((sles12||sles15)) && m"
-        line2 = self.INDENT + "axmem >= 1024] rusage[mem=1024]>;"
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
-        self.assertIn("maxmem", result)
-        self.assertNotIn("m axmem", result)
-
-    def test_residual_space_hostname_fixed(self):
-        """Regression: 'hostname' must not become 'ho stname'."""
-        line1 = "Command <echo host: $(ho"
-        line2 = self.INDENT + "stname); date; sleep 3m>"
-        result = lsf_status._unwrap_lsf(f"{line1}\n{line2}")
-        self.assertIn("hostname", result)
-        self.assertNotIn("ho stname", result)
-
     def test_non_continuation_line_kept_separate(self):
         """A line that does NOT start with 21 spaces is a new top-level line."""
         result = lsf_status._unwrap_lsf("line one\nline two")
-        lines = result.splitlines()
-        self.assertEqual(len(lines), 2)
-
-    def test_scheduling_parameters_block_preserved_verbatim(self):
-        """SCHEDULING PARAMETERS: block must keep its internal newlines."""
-        block = (
-            "SCHEDULING PARAMETERS:\n"
-            "           r15s   r1m  r15m\n"
-            " loadSched   -    1.1    -\n"
-            " loadStop    -     -      -\n"
-        )
-        result = lsf_status._unwrap_lsf(block)
-        self.assertIn("r15s   r1m  r15m", result)
-        self.assertIn("loadSched", result)
-        self.assertIn("loadStop", result)
-        self.assertGreater(result.count("\n"), 1)
-
-    def test_external_messages_block_preserved_verbatim(self):
-        """EXTERNAL MESSAGES: block must keep its internal newlines."""
-        block = (
-            "EXTERNAL MESSAGES:\n"
-            "MSG_ID FROM       POST_TIME      MESSAGE\n"
-            "0      vidhatre   Apr  5 15:27   job starting\n"
-        )
-        result = lsf_status._unwrap_lsf(block)
-        self.assertIn("MSG_ID", result)
-        self.assertIn("vidhatre", result)
-        self.assertGreater(result.count("\n"), 1)
-
-    def test_resource_requirement_details_block_preserved_verbatim(self):
-        """RESOURCE REQUIREMENT DETAILS: block must keep its internal newlines."""
-        block = (
-            "RESOURCE REQUIREMENT DETAILS:\n"
-            "Combined: select[((sles12||sles15))]\n"
-            "          order[-maxmem:-mem]\n"
-        )
-        result = lsf_status._unwrap_lsf(block)
-        self.assertIn("Combined:", result)
-        self.assertIn("order[-maxmem:-mem]", result)
-        self.assertGreater(result.count("\n"), 1)
-
-    def test_normal_lines_after_preserved_block_still_unwrapped(self):
-        """Lines after a preserved block end should still be unwrapped normally."""
-        text = (
-            "SCHEDULING PARAMETERS:\n"
-            " loadSched   -    1.1\n"
-            "\n"
-            "Normal line that wraps mid-wo\n" + " " * 21 + "rd here\n"
-        )
-        result = lsf_status._unwrap_lsf(text)
-        self.assertIn("Normal line that wraps mid-word here", result)
+        self.assertEqual(len(result.splitlines()), 2)
 
 
 class TestFormatCommand(unittest.TestCase):
@@ -794,180 +699,6 @@ class TestFormatCommand(unittest.TestCase):
         self.assertIn("echo host: $(hostname)", result)
         self.assertIn("date", result)
         self.assertIn("sleep 3m", result)
-
-
-class TestFormatLsfDetail(unittest.TestCase):
-    """
-    Tests for lsf_status._format_lsf_detail(text).
-
-    The function receives the already-unwrapped output of `bjobs -l` or
-    `bhist -l` and must return a valid YAML string suitable for display
-    in the fzf preview pane (rendered with `bat -l yaml`).
-
-    Transformation rules (from SPEC.md §8.3):
-      1. Dense header fields (e.g. "Job <123>, User <name>, ...") are split
-         into top-level YAML key: value pairs.
-      2. Timestamped event log lines are grouped under an Events: list.
-      3. Resource blocks (MEMORY USAGE, CPU USAGE, etc.) are grouped under
-         a Resources: list.
-      4. The Command field is formatted with smart line-breaking.
-      5. The result is a non-empty string when given non-empty input.
-    """
-
-    HEADER_LINE = (
-        "Job <123456>, User <jdoe>, Project <default>, Status <RUN>, "
-        "Queue <normal>, Command </bin/sleep 3600>"
-    )
-
-    EVENT_LINE = "Mon Apr  5 10:23:45: Submitted from host <login01>;"
-
-    RESOURCE_BLOCK = "MEMORY USAGE:\nMAX MEM: 512 Mbytes;  AVG MEM: 256 Mbytes\n"
-
-    # ------------------------------------------------------------------
-    # 1. Header field splitting → YAML key: value
-    # ------------------------------------------------------------------
-
-    def test_header_job_id_becomes_key_value(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        self.assertIn("Job:", result)
-        self.assertIn("123456", result)
-
-    def test_header_user_becomes_key_value(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        self.assertIn("User:", result)
-        self.assertIn("jdoe", result)
-
-    def test_header_status_becomes_key_value(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        self.assertIn("Status:", result)
-        self.assertIn("RUN", result)
-
-    def test_header_queue_becomes_key_value(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        self.assertIn("Queue:", result)
-        self.assertIn("normal", result)
-
-    def test_header_fields_are_on_separate_lines(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        lines = result.splitlines()
-        job_lines = [l for l in lines if l.startswith("Job:")]
-        user_lines = [l for l in lines if l.startswith("User:")]
-        self.assertTrue(len(job_lines) >= 1)
-        self.assertTrue(len(user_lines) >= 1)
-        self.assertNotEqual(job_lines[0], user_lines[0])
-
-    # ------------------------------------------------------------------
-    # 2. Event log lines grouped under Events:
-    # ------------------------------------------------------------------
-
-    def test_event_log_line_is_preserved(self):
-        result = lsf_status._format_lsf_detail(self.EVENT_LINE)
-        self.assertIn("Submitted from host", result)
-        self.assertIn("login01", result)
-
-    def test_event_log_timestamp_is_preserved(self):
-        result = lsf_status._format_lsf_detail(self.EVENT_LINE)
-        self.assertIn("10:23:45", result)
-
-    def test_event_log_grouped_under_events_key(self):
-        result = lsf_status._format_lsf_detail(self.EVENT_LINE)
-        self.assertIn("Events:", result)
-
-    # ------------------------------------------------------------------
-    # 3. Resource blocks grouped under Resources:
-    # ------------------------------------------------------------------
-
-    def test_memory_usage_block_preserved(self):
-        result = lsf_status._format_lsf_detail(self.RESOURCE_BLOCK)
-        self.assertIn("MEMORY USAGE", result)
-        self.assertIn("512 Mbytes", result)
-
-    def test_avg_mem_preserved(self):
-        result = lsf_status._format_lsf_detail(self.RESOURCE_BLOCK)
-        self.assertIn("AVG MEM", result)
-
-    def test_resource_block_grouped_under_resources_key(self):
-        result = lsf_status._format_lsf_detail(self.RESOURCE_BLOCK)
-        self.assertIn("Resources:", result)
-
-    def test_event_breaks_on_commas(self):
-        """Each comma-separated field in an event must be on its own line."""
-        event = "Mon Apr  5 10:00:00: Submitted from host <login01>, CWD <$HOME>, User Priority <50>;"
-        result = lsf_status._format_lsf_detail(event)
-        lines = result.splitlines()
-        # "CWD" and "User Priority" should each be on their own indented line
-        cwd_lines = [l for l in lines if "CWD" in l]
-        prio_lines = [l for l in lines if "User Priority" in l]
-        self.assertTrue(len(cwd_lines) >= 1)
-        self.assertTrue(len(prio_lines) >= 1)
-        self.assertNotEqual(cwd_lines[0], prio_lines[0])
-
-    def test_event_emitted_as_yaml_literal_block(self):
-        """Events must use YAML literal block style (  - |)."""
-        event = "Mon Apr  5 10:00:00: Submitted from host <login01>, CWD <$HOME>;"
-        result = lsf_status._format_lsf_detail(event)
-        self.assertIn("  - |", result)
-
-    def test_resource_breaks_on_semicolons(self):
-        """Semicolon-separated metrics in a resource line must be on separate lines."""
-        resource = "CPU USAGE: CPU PEAK: 0.00 ;  CPU PEAK DURATION: 0 second(s) ;  CPU AVERAGE EFFICIENCY: 0.00%"
-        result = lsf_status._format_lsf_detail(resource)
-        lines = result.splitlines()
-        peak_lines = [l for l in lines if "CPU PEAK:" in l]
-        duration_lines = [l for l in lines if "CPU PEAK DURATION" in l]
-        self.assertTrue(len(peak_lines) >= 1)
-        self.assertTrue(len(duration_lines) >= 1)
-        self.assertNotEqual(peak_lines[0], duration_lines[0])
-
-    def test_resource_emitted_as_yaml_literal_block(self):
-        """Resource entries must use YAML literal block style (  - |)."""
-        resource = "MAX MEM: 512 Mbytes;  AVG MEM: 256 Mbytes"
-        result = lsf_status._format_lsf_detail(resource)
-        self.assertIn("  - |", result)
-
-    def test_scheduling_parameters_preserved_as_literal_block(self):
-        """SCHEDULING PARAMETERS table must be preserved verbatim in a literal block."""
-        text = (
-            "SCHEDULING PARAMETERS:\n"
-            "           r15s   r1m  r15m\n"
-            " loadSched   -    1.1    -\n"
-        )
-        result = lsf_status._format_lsf_detail(text)
-        self.assertIn("SCHEDULING PARAMETERS:", result)
-        self.assertIn("r15s", result)
-        self.assertIn("loadSched", result)
-        self.assertIn("  - |", result)
-
-    def test_external_messages_preserved_as_literal_block(self):
-        """EXTERNAL MESSAGES table must be preserved verbatim in a literal block."""
-        text = (
-            "EXTERNAL MESSAGES:\n"
-            "MSG_ID FROM       POST_TIME      MESSAGE\n"
-            "0      vidhatre   Apr  5 15:27   job starting\n"
-        )
-        result = lsf_status._format_lsf_detail(text)
-        self.assertIn("EXTERNAL MESSAGES:", result)
-        self.assertIn("MSG_ID", result)
-        self.assertIn("  - |", result)
-
-    # ------------------------------------------------------------------
-    # 4. General contract
-    # ------------------------------------------------------------------
-
-    def test_returns_non_empty_string_for_non_empty_input(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        self.assertIsInstance(result, str)
-        self.assertGreater(len(result.strip()), 0)
-
-    def test_returns_empty_string_for_empty_input(self):
-        result = lsf_status._format_lsf_detail("")
-        self.assertEqual(result.strip(), "")
-
-    def test_full_output_contains_no_angle_bracket_pairs_in_header_lines(self):
-        result = lsf_status._format_lsf_detail(self.HEADER_LINE)
-        job_line = next(l for l in result.splitlines() if l.startswith("Job:"))
-        self.assertNotIn("<", job_line)
-        self.assertNotIn(">", job_line)
 
 
 class TestSnapshot(unittest.TestCase):
